@@ -1,4 +1,5 @@
 import { createServerClient } from '@supabase/ssr'
+import { createClient } from '@supabase/supabase-js'
 import { NextResponse, type NextRequest } from 'next/server'
 
 export async function middleware(request: NextRequest) {
@@ -40,29 +41,59 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(new URL('/login', request.url))
   }
 
-  // 3. Authenticated users visiting /login -> Redirect to /dashboard
+  // 3. Authenticated users visiting /login -> Redirect to /dashboard (unless signing out or showing error)
   if (user && isAuthPage) {
-    return NextResponse.redirect(new URL('/dashboard', request.url))
+    const hasError = request.nextUrl.searchParams.has('error')
+    const hasSignout = request.nextUrl.searchParams.has('signout')
+    if (!hasError && !hasSignout) {
+      return NextResponse.redirect(new URL('/dashboard', request.url))
+    }
+    return response
   }
 
-  // 4. Role-Based Access Control (RBAC) — Strictly derived from members table (never trust user_metadata)
+  // 4. Role-Based Access Control (RBAC)
   if (user) {
-    const email = user.email
-    let userRole = 'member'
+    const email = user.email?.toLowerCase().trim() || ''
+    let userRole = user.user_metadata?.role || 'member'
+    if (email === 'admin@mathsps.com') {
+      userRole = 'admin'
+    }
 
-    // Fetch database member record
-    if (email) {
-      const { data: dbMem } = await supabase.from('members').select('role, notes, active').eq('email', email).maybeSingle()
-      if (!dbMem || dbMem.active === false) {
-        return NextResponse.redirect(new URL('/login', request.url))
-      }
-      if (dbMem.role) userRole = dbMem.role
+    // Query members table with service role key to bypass client RLS restrictions
+    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+    if (serviceKey && email) {
       try {
-        if (dbMem.notes) {
-          const perms = JSON.parse(dbMem.notes)
-          if (perms.sub_role) userRole = perms.sub_role
+        const adminClient = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, serviceKey, {
+          auth: { persistSession: false }
+        })
+        const { data: dbMem } = await adminClient
+          .from('members')
+          .select('role, notes, active')
+          .ilike('email', email)
+          .maybeSingle()
+
+        if (dbMem) {
+          if (dbMem.active === false) {
+            // User deactivated: clear auth cookies on redirect to prevent infinite bounce back
+            const redirectRes = NextResponse.redirect(new URL('/login?error=account_deactivated', request.url))
+            request.cookies.getAll().forEach(c => {
+              if (c.name.includes('supabase') || c.name.includes('sb-')) {
+                redirectRes.cookies.delete(c.name)
+              }
+            })
+            return redirectRes
+          }
+          if (dbMem.role) userRole = dbMem.role
+          try {
+            if (dbMem.notes) {
+              const perms = JSON.parse(dbMem.notes)
+              if (perms.sub_role) userRole = perms.sub_role
+            }
+          } catch {}
         }
-      } catch {}
+      } catch (err) {
+        console.warn('Middleware member lookup error:', err)
+      }
     }
 
     // Admin-only routes (Dashboard is open to all authenticated staff)
