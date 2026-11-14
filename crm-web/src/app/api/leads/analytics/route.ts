@@ -28,7 +28,7 @@ export async function GET(req: Request) {
 
     let query = supabase
       .from('leads')
-      .select('id,assigned_member,grade,status,campaign,date_added,created_at,paid', { count: 'exact' })
+      .select('id,assigned_member,grade,status,campaign,date_added,created_at,paid,comments', { count: 'exact' })
       .order('id', { ascending: true })
 
     if (!auth.canViewAll) {

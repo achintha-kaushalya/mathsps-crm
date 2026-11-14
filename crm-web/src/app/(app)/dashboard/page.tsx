@@ -101,7 +101,7 @@ export default function AnalyticsDashboard() {
         const from = (i + idx) * pageSize
         return supabase
           .from('leads')
-          .select('id,assigned_member,grade,status,campaign,date_added,created_at,paid')
+          .select('id,assigned_member,grade,status,campaign,date_added,created_at,paid,comments')
           .order('id', { ascending: true })
           .range(from, from + pageSize - 1)
       })
@@ -330,45 +330,33 @@ export default function AnalyticsDashboard() {
         member_breakdown: memberBreakdown
       }
 
-      // 2. Save settlement history to admin member notes
-      const { data: adminRecord } = await supabase.from('members').select('id, notes').eq('name', 'Admin User').maybeSingle()
-      let existingNotes: any = {}
-      try {
-        if (adminRecord?.notes) existingNotes = JSON.parse(adminRecord.notes)
-      } catch {}
-
-      const existingHistory = existingNotes.commission_settlements || []
-      const updatedNotes = {
-        ...existingNotes,
-        commission_settlements: [settlementRecord, ...existingHistory]
-      }
-
-      const saveHistRes = await fetch('/api/members/manage', {
+      // 2. Call atomic server settlement endpoint
+      const settleRes = await fetch('/api/leads/settle-commissions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'update_custom_courses',
-          adminPassword: adminPasswordForSettle,
-          memberId: adminRecord?.id || 'admin_user_auto',
-          courses: existingNotes.courses || [],
-          fees: existingNotes.fees || {},
-          grade_courses: existingNotes.grade_courses || existingNotes.gradeCourses,
-          standalone_courses: existingNotes.standalone_courses || existingNotes.standaloneCourses,
-          ...updatedNotes
+          leadIds: leadsToMark.map(l => l.id),
+          batchId,
+          settlementRecord,
+          adminPassword: adminPasswordForSettle
         })
       })
 
-      if (!saveHistRes.ok) {
-        const errJson = await saveHistRes.json()
-        throw new Error(errJson.error || 'Failed to authenticate admin or save settlement history.')
+      if (!settleRes.ok) {
+        const errJson = await settleRes.json().catch(() => ({}))
+        throw new Error(errJson.error || 'Failed to authenticate admin or settle commissions.')
       }
 
-      // 3. Mark targeted unsettled leads with [SETTLED: batchId] tag in comments
-      for (const l of leadsToMark) {
-        const oldComments = (l.comments || '').trim()
-        const newComments = oldComments ? `${oldComments} [SETTLED:${batchId}]` : `[SETTLED:${batchId}]`
-        await supabase.from('leads').update({ comments: newComments }).eq('id', l.id)
-      }
+      // 3. Optimistic instant local update so commission view resets immediately
+      const settledIdSet = new Set(leadsToMark.map(l => l.id))
+      setLeads(prev => prev.map(l => {
+        if (settledIdSet.has(l.id)) {
+          const oldComments = (l.comments || '').trim()
+          const newComments = oldComments ? `${oldComments} [SETTLED:${batchId}]` : `[SETTLED:${batchId}]`
+          return { ...l, comments: newComments }
+        }
+        return l
+      }))
 
       const targetLabel = settleTargetMember ? `for ${settleTargetMember}` : 'for all team members'
       setSettlingModalOpen(false)

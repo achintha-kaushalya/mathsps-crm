@@ -905,13 +905,13 @@ export default function DeliveryPage() {
               <span style="font-size:11pt; font-weight:bold; color:#000; letter-spacing:0.5px;">#${cardIndex}</span>
               <span style="font-size:8pt; color:#555; text-transform:uppercase;">${MONTH_NAMES[month - 1]} ${year}</span>
             </div>
-            <div style="font-size:11pt; font-weight:bold; color:#000; margin-bottom:3px;">
+            <div style="font-size:12pt; font-weight:bold; color:#000; margin-bottom:4px;">
               ${g.parent_name || 'Guardian / Student'}
             </div>
-            <div style="font-size:9.5pt; color:#111; line-height:1.3; margin-bottom:4px;">
+            <div style="font-size:12pt; color:#000; line-height:1.35; margin-bottom:5px; font-weight:500;">
               ${addrFormatted}
             </div>
-            ${g.parent_phone ? `<div style="font-size:9.5pt; font-weight:bold;">☎ ${g.parent_phone}</div>` : ''}
+            ${g.parent_phone ? `<div style="font-size:11.5pt; font-weight:bold; color:#000;">☎ ${g.parent_phone}</div>` : ''}
           </td>
         `
       }
