@@ -55,30 +55,60 @@ export async function POST(request: Request) {
       if (fetchErr) throw fetchErr
 
       if (leadsChunk && leadsChunk.length > 0) {
-        for (const lead of leadsChunk) {
-          const oldComments = (lead.comments || '').trim()
-          const newComments = oldComments ? `${oldComments} [SETTLED:${batchId}]` : `[SETTLED:${batchId}]`
-          const { error: updErr } = await auth.supabaseAdmin
-            .from('leads')
-            .update({ comments: newComments })
-            .eq('id', lead.id)
+        // Run updates concurrently in slices of 15 to ensure speed and reliability
+        const PARALLEL_SIZE = 15
+        for (let j = 0; j < leadsChunk.length; j += PARALLEL_SIZE) {
+          const slice = leadsChunk.slice(j, j + PARALLEL_SIZE)
+          await Promise.all(
+            slice.map(async (lead) => {
+              const oldComments = (lead.comments || '').trim()
+              if (oldComments.includes(`[SETTLED:${batchId}]`)) {
+                updatedCount++
+                return
+              }
+              const newComments = oldComments ? `${oldComments} [SETTLED:${batchId}]` : `[SETTLED:${batchId}]`
+              const { error: updErr } = await auth.supabaseAdmin
+                .from('leads')
+                .update({ comments: newComments })
+                .eq('id', lead.id)
 
-          if (updErr) {
-            console.error(`Failed to mark lead ${lead.id} as settled:`, updErr)
-          } else {
-            updatedCount++
-          }
+              if (updErr) {
+                console.error(`Failed to mark lead ${lead.id} as settled:`, updErr)
+                throw updErr
+              }
+              updatedCount++
+            })
+          )
         }
       }
     }
 
     // 4. Archive settlement record in Admin User notes
     if (settlementRecord) {
-      const { data: adminRecord } = await auth.supabaseAdmin
+      let { data: adminRecord } = await auth.supabaseAdmin
         .from('members')
         .select('id, notes')
         .eq('name', 'Admin User')
         .maybeSingle()
+
+      if (!adminRecord) {
+        const res = await auth.supabaseAdmin
+          .from('members')
+          .select('id, notes')
+          .eq('email', 'admin@mathsps.com')
+          .maybeSingle()
+        adminRecord = res.data
+      }
+
+      if (!adminRecord) {
+        const res = await auth.supabaseAdmin
+          .from('members')
+          .select('id, notes')
+          .in('role', ['admin', 'owner'])
+          .limit(1)
+          .maybeSingle()
+        adminRecord = res.data
+      }
 
       if (adminRecord) {
         let existingNotes: any = {}
@@ -125,5 +155,60 @@ export async function POST(request: Request) {
   } catch (err: any) {
     console.error('Commission settlement error:', err)
     return apiError(err.message || 'Internal server error settling commissions', 500)
+  }
+}
+
+export async function GET(request: Request) {
+  try {
+    const authResult = await requireAuth(request)
+    if ('errorResponse' in authResult) return authResult.errorResponse
+    const { auth } = authResult
+
+    let { data: adminRecord } = await auth.supabaseAdmin
+      .from('members')
+      .select('id, notes')
+      .eq('name', 'Admin User')
+      .maybeSingle()
+
+    if (!adminRecord) {
+      const res = await auth.supabaseAdmin
+        .from('members')
+        .select('id, notes')
+        .eq('email', 'admin@mathsps.com')
+        .maybeSingle()
+      adminRecord = res.data
+    }
+
+    if (!adminRecord) {
+      const res = await auth.supabaseAdmin
+        .from('members')
+        .select('id, notes')
+        .in('role', ['admin', 'owner'])
+        .limit(1)
+        .maybeSingle()
+      adminRecord = res.data
+    }
+
+    let history: any[] = []
+    if (adminRecord?.notes) {
+      try {
+        const parsed = JSON.parse(adminRecord.notes)
+        history = parsed.commission_settlements || []
+      } catch {}
+    }
+
+    // If caller is non-admin staff, filter only records where their name appears
+    if (!auth.isAdmin && auth.role !== 'owner' && auth.member?.name) {
+      const myName = auth.member.name.toLowerCase()
+      history = history.filter(b => 
+        (b.target_member || '').toLowerCase() === 'all_members' ||
+        (b.target_member || '').toLowerCase() === myName ||
+        (b.member_breakdown || []).some((m: any) => (m.member_name || '').toLowerCase() === myName)
+      )
+    }
+
+    return apiSuccess({ history })
+  } catch (err: any) {
+    return apiError(err.message || 'Failed to fetch settlement history', 500)
   }
 }

@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Search, Plus, RefreshCw, Lock, AlertTriangle, Sparkles, UserCheck, Repeat, Shield, Phone, Edit2, Trash2, User, ChevronDown } from 'lucide-react'
+import { Search, Plus, RefreshCw, Lock, AlertTriangle, Sparkles, UserCheck, Repeat, Shield, Phone, Edit2, Trash2, User, ChevronDown, RotateCcw } from 'lucide-react'
 import { Lead, LEAD_STATUSES } from '@/lib/types'
 import {
   AlertDialog,
@@ -291,6 +291,77 @@ export default function MasterLeadsSpreadsheet() {
     }
   }
 
+  // Deleted Leads Bin & Restore State
+  const [binModalOpen, setBinModalOpen] = useState(false)
+  const [deletedLeads, setDeletedLeads] = useState<any[]>([])
+  const [loadingBin, setLoadingBin] = useState(false)
+  const [restoringId, setRestoringId] = useState<string | null>(null)
+  const [binToast, setBinToast] = useState('')
+  const [binError, setBinError] = useState('')
+
+  async function fetchDeletedLeads() {
+    setLoadingBin(true)
+    setBinError('')
+    try {
+      const res = await fetch(`/api/leads/deleted?_t=${Date.now()}`, { cache: 'no-store' })
+      if (res.ok) {
+        const json = await res.json()
+        setDeletedLeads(json.data?.deletedLeads || [])
+      } else {
+        const err = await res.json().catch(() => ({}))
+        setBinError(err.error || 'Failed to load deleted leads')
+      }
+    } catch (e: any) {
+      setBinError(e.message || 'Error loading deleted leads')
+    } finally {
+      setLoadingBin(false)
+    }
+  }
+
+  function openDeletedBin() {
+    setBinModalOpen(true)
+    setBinToast('')
+    setBinError('')
+    fetchDeletedLeads()
+  }
+
+  async function handleRestoreLead(auditId: string) {
+    setRestoringId(auditId)
+    setBinError('')
+    try {
+      const res = await fetch('/api/leads/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auditId })
+      })
+
+      const data = await res.json()
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to restore lead')
+      }
+
+      setDeletedLeads(prev => prev.filter(d => d.audit_id !== auditId))
+      setBinToast(`✓ Lead ${data.data?.restoredLead?.fcode || data.data?.restoredLead?.phone || 'record'} successfully restored to the CRM!`)
+      setTimeout(() => setBinToast(''), 6000)
+
+      // Broadcast restoration event
+      if (channelRef.current) {
+        channelRef.current.send({
+          type: 'broadcast',
+          event: 'lead_created',
+          payload: { fcode: data.data?.restoredLead?.fcode }
+        })
+      }
+
+      // Reload active leads grid
+      loadLeads(page)
+    } catch (err: any) {
+      setBinError(err.message || 'Failed to restore lead')
+    } finally {
+      setRestoringId(null)
+    }
+  }
+
   // CELL SAVE & DUPLICATE RE-CHECK LOGIC
   async function saveCell(id: string, field: string, value: any, currentLead: Lead) {
     broadcastCellFocus(null)
@@ -437,8 +508,24 @@ export default function MasterLeadsSpreadsheet() {
             </span>
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 10 }}>
-          <button onClick={() => loadLeads(page)} className="btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+          <button
+            onClick={openDeletedBin}
+            className="btn-secondary"
+            style={{
+              display: 'flex', alignItems: 'center', gap: 6,
+              border: '1px solid rgba(239, 68, 68, 0.3)',
+              background: 'rgba(239, 68, 68, 0.08)',
+              color: 'var(--text-primary)',
+              fontWeight: 600,
+              padding: '6px 12px',
+              fontSize: 12.5
+            }}
+            title="View deleted leads history and restore any deleted lead with 1 click"
+          >
+            <Trash2 size={14} style={{ color: '#f87171' }} /> Deleted Leads Bin
+          </button>
+          <button onClick={() => loadLeads(page)} className="btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px', fontSize: 12.5 }}>
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh Grid
           </button>
         </div>
@@ -1043,6 +1130,165 @@ export default function MasterLeadsSpreadsheet() {
           </div>
         </div>
       ) : null}
+
+      {/* Deleted Leads Recycle Bin & Restore Modal */}
+      {binModalOpen && (
+        <div style={{
+          position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)', backdropFilter: 'blur(10px)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: 16
+        }}>
+          <div className="glass-card" style={{
+            maxWidth: 820, width: '100%', maxHeight: '90vh', display: 'flex', flexDirection: 'column',
+            padding: 24, borderRadius: 16, background: 'var(--bg-card)', color: 'var(--text-primary)',
+            border: '1px solid var(--border)', boxShadow: '0 25px 60px -15px rgba(0, 0, 0, 0.5)',
+            overflow: 'hidden'
+          }}>
+            {/* Modal Header */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, borderBottom: '1px solid var(--border)', paddingBottom: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div style={{ width: 38, height: 38, borderRadius: 10, background: 'rgba(239, 68, 68, 0.15)', color: '#f87171', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <Trash2 size={20} />
+                </div>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: 'var(--text-primary)' }}>
+                    Deleted Leads Bin &amp; Recovery
+                  </h3>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                    Historical log of deleted leads with instant 1-click restore back to the CRM
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  onClick={fetchDeletedLeads}
+                  className="btn-secondary"
+                  style={{ padding: '4px 10px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 5 }}
+                  disabled={loadingBin}
+                >
+                  <RefreshCw size={13} className={loadingBin ? 'animate-spin' : ''} /> Refresh
+                </button>
+                <button
+                  onClick={() => setBinModalOpen(false)}
+                  style={{
+                    background: 'transparent', border: 'none', color: 'var(--text-muted)',
+                    cursor: 'pointer', fontSize: 20, padding: '4px 8px'
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            {/* Notification Banners */}
+            {binToast && (
+              <div style={{ padding: '8px 12px', background: 'rgba(16, 185, 129, 0.12)', border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: 8, color: '#34d399', fontSize: 12, marginBottom: 12 }}>
+                {binToast}
+              </div>
+            )}
+            {binError && (
+              <div style={{ padding: '8px 12px', background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: 8, color: '#f87171', fontSize: 12, marginBottom: 12 }}>
+                ⚠️ {binError}
+              </div>
+            )}
+
+            {/* Deleted Leads List */}
+            <div style={{ flex: 1, overflowY: 'auto', paddingRight: 4 }}>
+              {loadingBin ? (
+                <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+                  <RefreshCw size={24} className="animate-spin" style={{ color: 'var(--accent-blue)' }} />
+                  <span>Loading deleted leads from audit logs...</span>
+                </div>
+              ) : deletedLeads.length === 0 ? (
+                <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)' }}>
+                  Recycle bin is clean. No deleted leads found.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {deletedLeads.map((item: any) => {
+                    const lead = item.lead_data || {}
+                    const isRestoring = restoringId === item.audit_id
+                    const dateFormatted = item.deleted_at
+                      ? new Date(item.deleted_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
+                      : 'Unknown Date'
+
+                    return (
+                      <div
+                        key={item.audit_id}
+                        style={{
+                          padding: 14, borderRadius: 10, border: '1px solid var(--border)',
+                          background: 'var(--bg-card-hover)',
+                          display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10
+                        }}
+                      >
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span style={{ fontWeight: 800, fontSize: 14, color: 'var(--text-primary)' }}>
+                              {lead.phone || lead.normalized_phone || lead.raw_phone || 'No Phone'}
+                            </span>
+                            {lead.fcode && (
+                              <span style={{ fontSize: 11, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: 'rgba(59, 130, 246, 0.12)', color: 'var(--accent-blue)' }}>
+                                {lead.fcode}
+                              </span>
+                            )}
+                            {lead.grade && (
+                              <span style={{ fontSize: 11, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: 'rgba(255, 255, 255, 0.05)', color: 'var(--text-secondary)' }}>
+                                Gr {lead.grade}
+                              </span>
+                            )}
+                            {lead.campaign && (
+                              <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                                ({lead.campaign})
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                            Assigned: <b style={{ color: 'var(--text-secondary)' }}>{lead.assigned_member || 'Unassigned'}</b> &bull; Deleted by <b style={{ color: '#f87171' }}>{item.deleted_by}</b> on {dateFormatted}
+                          </div>
+                          {lead.comments && (
+                            <div style={{ fontSize: 11, color: 'var(--text-muted)', fontStyle: 'italic', maxWidth: 450, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              Note: {lead.comments}
+                            </div>
+                          )}
+                        </div>
+
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => handleRestoreLead(item.audit_id)}
+                            disabled={isRestoring}
+                            className="btn-primary"
+                            style={{
+                              padding: '6px 14px', fontSize: 12, fontWeight: 700,
+                              background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                              border: 'none', color: '#ffffff',
+                              display: 'flex', alignItems: 'center', gap: 5,
+                              boxShadow: '0 2px 8px rgba(16, 185, 129, 0.25)'
+                            }}
+                          >
+                            <RotateCcw size={13} className={isRestoring ? 'animate-spin' : ''} />
+                            {isRestoring ? 'Restoring...' : '↩ Restore Lead'}
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div style={{ marginTop: 16, borderTop: '1px solid var(--border)', paddingTop: 12, display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setBinModalOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

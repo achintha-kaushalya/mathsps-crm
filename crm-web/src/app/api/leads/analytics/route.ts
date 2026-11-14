@@ -62,7 +62,7 @@ export async function GET(req: Request) {
           chunk.map(async (offset) => {
             let pQuery = supabase
               .from('leads')
-              .select('id,assigned_member,grade,status,campaign,date_added,created_at,paid')
+              .select('id,assigned_member,grade,status,campaign,date_added,created_at,paid,comments')
               .order('id', { ascending: true })
 
             if (!auth.canViewAll) {

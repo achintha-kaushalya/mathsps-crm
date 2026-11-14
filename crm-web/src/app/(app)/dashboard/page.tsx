@@ -59,6 +59,15 @@ export default function AnalyticsDashboard() {
   const [adminPasswordForSettle, setAdminPasswordForSettle] = useState('')
   const [settleError, setSettleError] = useState('')
 
+  // Commission Settlement History & Revert State
+  const [historyModalOpen, setHistoryModalOpen] = useState(false)
+  const [settlementHistory, setSettlementHistory] = useState<any[]>([])
+  const [loadingHistory, setLoadingHistory] = useState(false)
+  const [revertingBatch, setRevertingBatch] = useState<any | null>(null)
+  const [adminPasswordForRevert, setAdminPasswordForRevert] = useState('')
+  const [revertingLoading, setRevertingLoading] = useState(false)
+  const [revertError, setRevertError] = useState('')
+
   // Primary Tab Switcher
   const [activeTab, setActiveTab] = useState<'overview' | 'daily_member_tracking' | 'master_paid_report'>('overview')
 
@@ -82,7 +91,7 @@ export default function AnalyticsDashboard() {
 
   // Fetch leads via RBAC-enforced server analytics endpoint (excludes heavy comments, caps concurrency)
   async function fetchAllLeadsSequential(): Promise<LeadRow[]> {
-    const res = await fetch('/api/leads/analytics')
+    const res = await fetch(`/api/leads/analytics?_t=${Date.now()}`, { cache: 'no-store' })
     if (res.ok) {
       const json = await res.json()
       return (json.leads || []) as LeadRow[]
@@ -156,7 +165,7 @@ export default function AnalyticsDashboard() {
       const [leadsData, pmts, studRes] = await Promise.all([
         fetchAllLeadsSequential().catch(async (err) => {
           console.warn('Direct fetch failed, falling back to API:', err)
-          const res = await fetch('/api/leads/analytics')
+          const res = await fetch(`/api/leads/analytics?_t=${Date.now()}`, { cache: 'no-store' })
           const json = await res.json()
           return (json.leads || []) as LeadRow[]
         }),
@@ -370,6 +379,65 @@ export default function AnalyticsDashboard() {
       setSettleError(err.message)
     } finally {
       setSettlingLoading(false)
+    }
+  }
+
+  // Fetch & Open Commission Settlement History
+  async function fetchSettlementHistory() {
+    setLoadingHistory(true)
+    try {
+      const res = await fetch(`/api/leads/settle-commissions?_t=${Date.now()}`, { cache: 'no-store' })
+      if (res.ok) {
+        const json = await res.json()
+        setSettlementHistory(json.data?.history || [])
+      }
+    } catch (e) {
+      console.error('Failed to load settlement history:', e)
+    } finally {
+      setLoadingHistory(false)
+    }
+  }
+
+  function openSettlementHistory() {
+    setHistoryModalOpen(true)
+    setRevertError('')
+    setRevertingBatch(null)
+    setAdminPasswordForRevert('')
+    fetchSettlementHistory()
+  }
+
+  // Revert / Unsettle past settlement batch and recover leads to active cycle
+  async function handleRevertSettlement(e: React.FormEvent) {
+    e.preventDefault()
+    if (!revertingBatch || !adminPasswordForRevert) return
+    setRevertingLoading(true)
+    setRevertError('')
+
+    try {
+      const res = await fetch('/api/leads/revert-settlement', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          batchId: revertingBatch.batch_id,
+          adminPassword: adminPasswordForRevert
+        })
+      })
+
+      const data = await res.json()
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to revert settlement')
+      }
+
+      setRevertingBatch(null)
+      setAdminPasswordForRevert('')
+      setSettlementSuccess(`✓ Successfully recovered ${data.data?.revertedLeadCount || 0} leads from ${revertingBatch.batch_id} back to active ledger!`)
+      setTimeout(() => setSettlementSuccess(''), 8000)
+
+      await Promise.all([loadData(), fetchSettlementHistory()])
+    } catch (err: any) {
+      setRevertError(err.message || 'Error reverting settlement')
+    } finally {
+      setRevertingLoading(false)
     }
   }
 
@@ -1588,6 +1656,22 @@ export default function AnalyticsDashboard() {
                 >
                   <FileSpreadsheet size={15} /> Export CSV
                 </button>
+
+                <button
+                  onClick={openSettlementHistory}
+                  className="btn-secondary"
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 6,
+                    padding: '8px 14px', fontSize: 12.5,
+                    border: '1px solid rgba(59, 130, 246, 0.3)',
+                    background: 'rgba(59, 130, 246, 0.08)',
+                    color: 'var(--accent-blue)',
+                    fontWeight: 600
+                  }}
+                  title="View past settlement batches, export statement CSVs, and recover / revert settled leads"
+                >
+                  <History size={15} /> Settlement History &amp; Revert
+                </button>
               </div>
             </div>
 
@@ -1913,6 +1997,247 @@ export default function AnalyticsDashboard() {
                 </div>
               )
             })()}
+
+            {/* Commission Settlement History & Lead Recovery Modal */}
+            {historyModalOpen && (
+              <div style={{
+                position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)', backdropFilter: 'blur(10px)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: 16
+              }}>
+                <div className="glass-card" style={{
+                  maxWidth: 820, width: '100%', maxHeight: '90vh', display: 'flex', flexDirection: 'column',
+                  padding: 24, borderRadius: 16, background: 'var(--bg-card)', color: 'var(--text-primary)',
+                  border: '1px solid var(--border)', boxShadow: '0 25px 60px -15px rgba(0, 0, 0, 0.5)',
+                  overflow: 'hidden'
+                }}>
+                  {/* Modal Header */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, borderBottom: '1px solid var(--border)', paddingBottom: 12 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <div style={{ width: 38, height: 38, borderRadius: 10, background: 'rgba(59, 130, 246, 0.15)', color: 'var(--accent-blue)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                        <History size={20} />
+                      </div>
+                      <div>
+                        <h3 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: 'var(--text-primary)' }}>
+                          Commission Settlement History &amp; Recovery
+                        </h3>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                          Audit ledger of all past settlement batches with instant 1-click lead recovery
+                        </div>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <button
+                        onClick={fetchSettlementHistory}
+                        className="btn-secondary"
+                        style={{ padding: '4px 10px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 5 }}
+                        disabled={loadingHistory}
+                      >
+                        <RefreshCw size={13} className={loadingHistory ? 'animate-spin' : ''} /> Refresh
+                      </button>
+                      <button
+                        onClick={() => {
+                          setHistoryModalOpen(false)
+                          setRevertingBatch(null)
+                          setAdminPasswordForRevert('')
+                        }}
+                        style={{
+                          background: 'transparent', border: 'none', color: 'var(--text-muted)',
+                          cursor: 'pointer', fontSize: 20, padding: '4px 8px'
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+
+                  {revertError && (
+                    <div style={{ padding: '8px 12px', background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: 8, color: '#f87171', fontSize: 12, marginBottom: 12 }}>
+                      ⚠️ {revertError}
+                    </div>
+                  )}
+
+                  {/* Settlement Batches List */}
+                  <div style={{ flex: 1, overflowY: 'auto', paddingRight: 4 }}>
+                    {loadingHistory ? (
+                      <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+                        <RefreshCw size={24} className="animate-spin" style={{ color: 'var(--accent-blue)' }} />
+                        <span>Loading settlement records...</span>
+                      </div>
+                    ) : settlementHistory.length === 0 ? (
+                      <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)' }}>
+                        No commission settlement batches recorded yet. When commissions are cleared, receipts and restore points appear here.
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                        {settlementHistory.map((batch: any) => {
+                          const isReverted = batch.status === 'REVERTED'
+                          const isRevertingThis = revertingBatch?.batch_id === batch.batch_id
+                          const dateFormatted = batch.settled_at
+                            ? new Date(batch.settled_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
+                            : 'Unknown Date'
+
+                          return (
+                            <div
+                              key={batch.batch_id}
+                              style={{
+                                padding: 16, borderRadius: 12, border: `1px solid ${isReverted ? 'rgba(239, 68, 68, 0.25)' : 'var(--border)'}`,
+                                background: isReverted ? 'rgba(239, 68, 68, 0.03)' : 'var(--bg-card-hover)',
+                                display: 'flex', flexDirection: 'column', gap: 10
+                              }}
+                            >
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
+                                <div>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                    <span style={{ fontWeight: 800, fontSize: 14, color: 'var(--text-primary)', fontFamily: 'monospace' }}>
+                                      {batch.batch_id}
+                                    </span>
+                                    <span style={{
+                                      fontSize: 10.5, fontWeight: 700, padding: '2px 8px', borderRadius: 6,
+                                      background: isReverted ? 'rgba(239, 68, 68, 0.15)' : 'rgba(16, 185, 129, 0.15)',
+                                      color: isReverted ? '#f87171' : '#34d399',
+                                      border: `1px solid ${isReverted ? 'rgba(239, 68, 68, 0.3)' : 'rgba(16, 185, 129, 0.3)'}`
+                                    }}>
+                                      {isReverted ? 'REVERTED / RESTORED' : 'SETTLED & ARCHIVED'}
+                                    </span>
+                                  </div>
+                                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 3 }}>
+                                    Settled on {dateFormatted} by <b style={{ color: 'var(--text-secondary)' }}>{batch.settled_by || 'Admin'}</b> &bull; Target: <b style={{ color: 'var(--accent-blue)' }}>{batch.target_member || 'ALL_MEMBERS'}</b>
+                                  </div>
+                                </div>
+
+                                <div style={{ textAlign: 'right' }}>
+                                  <div style={{ fontSize: 16, fontWeight: 900, color: isReverted ? 'var(--text-muted)' : '#34d399', textDecoration: isReverted ? 'line-through' : 'none' }}>
+                                    Rs. {(batch.total_commission_amount || 0).toLocaleString()}
+                                  </div>
+                                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                                    {batch.lead_count || 0} leads &bull; {batch.total_paid_classes || 0} class seats
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Member breakdown pills */}
+                              {Array.isArray(batch.member_breakdown) && batch.member_breakdown.length > 0 && (
+                                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+                                  {batch.member_breakdown.map((m: any, idx: number) => (
+                                    <div
+                                      key={idx}
+                                      style={{
+                                        fontSize: 11, padding: '3px 8px', borderRadius: 6,
+                                        background: 'rgba(255, 255, 255, 0.04)', border: '1px solid var(--border)',
+                                        color: 'var(--text-secondary)'
+                                      }}
+                                    >
+                                      <b>{m.member_name}:</b> {m.paid_classes} seats &bull; Rs. {(m.commission_amount || 0).toLocaleString()}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {/* Action Buttons */}
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid var(--border)', paddingTop: 10, marginTop: 4 }}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const headers = ['MEMBER NAME', 'PAID CLASS SEATS', 'COMMISSION AMOUNT (RS.)', ...GRADES.map(g => `GRADE ${g}`)]
+                                    const rows = (batch.member_breakdown || []).map((m: any) => [
+                                      `"${m.member_name}"`,
+                                      `"${m.paid_classes}"`,
+                                      `"${m.commission_amount}"`,
+                                      ...GRADES.map(g => `"${m.grades?.[g] || 0}"`)
+                                    ])
+                                    exportCsv(`Settlement_${batch.batch_id}_Statement`, headers, rows)
+                                  }}
+                                  className="btn-secondary"
+                                  style={{ padding: '4px 10px', fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 5 }}
+                                >
+                                  <FileSpreadsheet size={13} /> Export Statement CSV
+                                </button>
+
+                                {userRole === 'admin' && !isReverted && (
+                                  <div>
+                                    {isRevertingThis ? (
+                                      <form onSubmit={handleRevertSettlement} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                        <input
+                                          type="password"
+                                          placeholder="Admin Password"
+                                          className="input-field"
+                                          style={{ padding: '3px 8px', fontSize: 11.5, height: 28, width: 140 }}
+                                          value={adminPasswordForRevert}
+                                          onChange={e => setAdminPasswordForRevert(e.target.value)}
+                                          required
+                                          autoFocus
+                                        />
+                                        <button
+                                          type="submit"
+                                          disabled={revertingLoading}
+                                          className="btn-primary"
+                                          style={{
+                                            padding: '4px 10px', fontSize: 11.5, height: 28,
+                                            background: '#ef4444', border: 'none', color: '#fff',
+                                            display: 'flex', alignItems: 'center', gap: 4
+                                          }}
+                                        >
+                                          {revertingLoading ? 'Reverting...' : 'Confirm Revert'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setRevertingBatch(null)
+                                            setAdminPasswordForRevert('')
+                                          }}
+                                          className="btn-secondary"
+                                          style={{ padding: '4px 8px', fontSize: 11.5, height: 28 }}
+                                        >
+                                          Cancel
+                                        </button>
+                                      </form>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setRevertingBatch(batch)
+                                          setAdminPasswordForRevert('')
+                                          setRevertError('')
+                                        }}
+                                        className="btn-secondary"
+                                        style={{
+                                          padding: '4px 10px', fontSize: 11.5,
+                                          color: '#f87171', border: '1px solid rgba(239, 68, 68, 0.3)',
+                                          background: 'rgba(239, 68, 68, 0.08)',
+                                          display: 'flex', alignItems: 'center', gap: 4
+                                        }}
+                                        title="Unsettle this batch and restore all leads back into active commission cycle"
+                                      >
+                                        <History size={13} /> ↩ Revert / Unsettle Leads
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Modal Footer */}
+                  <div style={{ marginTop: 16, borderTop: '1px solid var(--border)', paddingTop: 12, display: 'flex', justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => {
+                        setHistoryModalOpen(false)
+                        setRevertingBatch(null)
+                        setAdminPasswordForRevert('')
+                      }}
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
