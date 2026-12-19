@@ -2,6 +2,8 @@ import { requireAuth, apiSuccess, apiError } from '@/lib/api/guard'
 
 export const dynamic = 'force-dynamic'
 
+const DEFAULT_PLAYLIST_ID = 'PLU4bXwQEycGs'
+
 interface YouTubeVideoItem {
   id: string
   title: string
@@ -13,12 +15,13 @@ interface YouTubeVideoItem {
   viewCount: number
   liveBroadcastContent: 'live' | 'upcoming' | 'none'
   isLiveRecording: boolean
+  privacyStatus: 'public' | 'unlisted' | 'private'
   actualStartTime?: string | null
   actualEndTime?: string | null
   scheduledStartTime?: string | null
 }
 
-// Simple 60s server-side cache per pageToken to protect YouTube API quota
+// Simple 60s server-side cache per source+pageToken to protect YouTube API quota
 const cacheMap = new Map<string, { timestamp: number; payload: any }>()
 const CACHE_TTL_MS = 60 * 1000
 
@@ -42,19 +45,40 @@ export async function GET(request: Request) {
 
     const apiKey = process.env.YOUTUBE_API_KEY
     const channelId = process.env.YOUTUBE_CHANNEL_ID
+    const recordingsPlaylistId = process.env.YOUTUBE_PLAYLIST_ID || DEFAULT_PLAYLIST_ID
 
-    if (!apiKey || !channelId) {
+    if (!apiKey) {
       return apiError(
-        'YouTube integration is not configured on the server. Please set YOUTUBE_API_KEY and YOUTUBE_CHANNEL_ID in environment variables.',
+        'YouTube integration is not configured on the server. Please set YOUTUBE_API_KEY in environment variables.',
         500
       )
     }
 
     const url = new URL(request.url)
+    const source = url.searchParams.get('source') === 'channel' ? 'channel' : 'playlist'
     const pageToken = url.searchParams.get('pageToken') || ''
     const forceRefresh = url.searchParams.get('refresh') === '1'
-    const cacheKey = `${channelId}:${pageToken || 'first'}`
 
+    let targetPlaylistId = recordingsPlaylistId
+    if (source === 'channel') {
+      if (!channelId) {
+        return apiError('YOUTUBE_CHANNEL_ID is not configured on the server.', 500)
+      }
+      targetPlaylistId = channelId.startsWith('UC') ? `UU${channelId.slice(2)}` : ''
+      if (!targetPlaylistId) {
+        const chRes = await fetch(
+          `https://www.googleapis.com/youtube/v3/channels?part=contentDetails&id=${encodeURIComponent(channelId)}&key=${encodeURIComponent(apiKey)}`,
+          { cache: 'no-store' }
+        )
+        const chData = await chRes.json()
+        if (!chRes.ok || !chData.items?.length) {
+          return apiError(chData?.error?.message || 'Failed to resolve YouTube channel.', 502)
+        }
+        targetPlaylistId = chData.items[0]?.contentDetails?.relatedPlaylists?.uploads
+      }
+    }
+
+    const cacheKey = `${source}:${targetPlaylistId}:${pageToken || 'first'}`
     if (!forceRefresh) {
       const cached = cacheMap.get(cacheKey)
       if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
@@ -62,27 +86,10 @@ export async function GET(request: Request) {
       }
     }
 
-    // 1. Resolve Uploads Playlist ID (UC... -> UU... saves 1 quota unit, fallback to channels.list)
-    let uploadsPlaylistId = channelId.startsWith('UC') ? `UU${channelId.slice(2)}` : ''
-    let channelTitle = 'Prabuddha Sampath'
-
-    if (!uploadsPlaylistId) {
-      const chRes = await fetch(
-        `https://www.googleapis.com/youtube/v3/channels?part=contentDetails,snippet&id=${encodeURIComponent(channelId)}&key=${encodeURIComponent(apiKey)}`,
-        { cache: 'no-store' }
-      )
-      const chData = await chRes.json()
-      if (!chRes.ok || !chData.items?.length) {
-        return apiError(chData?.error?.message || 'Failed to resolve YouTube channel.', 502)
-      }
-      uploadsPlaylistId = chData.items[0]?.contentDetails?.relatedPlaylists?.uploads
-      channelTitle = chData.items[0]?.snippet?.title || channelTitle
-    }
-
-    // 2. Fetch up to 50 recent items from the channel's uploads playlist (1 quota unit)
+    // 1. Fetch up to 50 items from the target playlist (1 quota unit)
     const plParams = new URLSearchParams({
-      part: 'snippet,contentDetails',
-      playlistId: uploadsPlaylistId,
+      part: 'snippet,contentDetails,status',
+      playlistId: targetPlaylistId,
       maxResults: '50',
       key: apiKey,
     })
@@ -99,6 +106,7 @@ export async function GET(request: Request) {
     }
 
     const items = plData.items || []
+    let channelTitle = 'Prabuddha Sampath'
     if (items.length > 0 && items[0]?.snippet?.channelTitle) {
       channelTitle = items[0].snippet.channelTitle
     }
@@ -107,11 +115,11 @@ export async function GET(request: Request) {
       .map((item: any) => item.contentDetails?.videoId || item.snippet?.resourceId?.videoId)
       .filter(Boolean)
 
-    // 3. Hydrate full video metadata (duration, liveStreamingDetails, viewCount) in 1 call (1 quota unit)
+    // 2. Hydrate full video metadata (duration, liveStreamingDetails, statistics, status) in 1 call (1 quota unit)
     const videoDetailsMap = new Map<string, any>()
     if (videoIds.length > 0) {
       const vidParams = new URLSearchParams({
-        part: 'snippet,contentDetails,liveStreamingDetails,statistics',
+        part: 'snippet,contentDetails,liveStreamingDetails,statistics,status',
         id: videoIds.join(','),
         key: apiKey,
       })
@@ -133,7 +141,16 @@ export async function GET(request: Request) {
         if (!videoId) return null
 
         const full = videoDetailsMap.get(videoId)
+        // Skip private or deleted/unavailable items that YouTube returns with no snippet/details
         const snippet = full?.snippet || item.snippet || {}
+        const privacyStatus = (full?.status?.privacyStatus || item.status?.privacyStatus || 'public') as
+          | 'public'
+          | 'unlisted'
+          | 'private'
+        if (!full || privacyStatus === 'private' || snippet.title === 'Private video' || snippet.title === 'Deleted video') {
+          return null
+        }
+
         const liveDetails = full?.liveStreamingDetails || null
         const broadcastStatus = (snippet.liveBroadcastContent || 'none') as 'live' | 'upcoming' | 'none'
         const thumbs = snippet.thumbnails || {}
@@ -150,7 +167,9 @@ export async function GET(request: Request) {
           duration: formatIsoDuration(full?.contentDetails?.duration),
           viewCount: parseInt(full?.statistics?.viewCount || '0', 10) || 0,
           liveBroadcastContent: broadcastStatus,
-          isLiveRecording: Boolean(liveDetails) || broadcastStatus === 'live' || broadcastStatus === 'upcoming',
+          isLiveRecording:
+            source === 'playlist' || Boolean(liveDetails) || broadcastStatus === 'live' || broadcastStatus === 'upcoming',
+          privacyStatus,
           actualStartTime: liveDetails?.actualStartTime || null,
           actualEndTime: liveDetails?.actualEndTime || null,
           scheduledStartTime: liveDetails?.scheduledStartTime || null,
@@ -168,12 +187,13 @@ export async function GET(request: Request) {
     })
 
     const payload = {
-      channelId,
+      source,
+      playlistId: targetPlaylistId,
       channelTitle,
       videos,
       nextPageToken: plData.nextPageToken || null,
       liveCount: videos.filter((v) => v.liveBroadcastContent === 'live').length,
-      recordingCount: videos.filter((v) => v.isLiveRecording).length,
+      recordingCount: videos.length,
     }
 
     cacheMap.set(cacheKey, { timestamp: Date.now(), payload })

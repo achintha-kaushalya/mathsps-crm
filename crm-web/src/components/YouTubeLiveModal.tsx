@@ -14,6 +14,7 @@ import {
   Clock,
   Eye,
   AlertCircle,
+  EyeOff,
 } from 'lucide-react'
 
 export interface YouTubeVideo {
@@ -27,6 +28,7 @@ export interface YouTubeVideo {
   viewCount: number
   liveBroadcastContent: 'live' | 'upcoming' | 'none'
   isLiveRecording: boolean
+  privacyStatus?: 'public' | 'unlisted' | 'private'
 }
 
 interface YouTubeLiveModalProps {
@@ -42,19 +44,21 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState('')
   const [nextPageToken, setNextPageToken] = useState<string | null>(null)
-  const [filterMode, setFilterMode] = useState<'live_recordings' | 'all'>('live_recordings')
+  const [filterMode, setFilterMode] = useState<'playlist' | 'channel'>('playlist')
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedVideo, setSelectedVideo] = useState<YouTubeVideo | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
-  async function fetchRecordings(opts?: { refresh?: boolean; pageToken?: string }) {
+  async function fetchRecordings(opts?: { refresh?: boolean; pageToken?: string; source?: 'playlist' | 'channel' }) {
     const isMore = Boolean(opts?.pageToken)
+    const activeSource = opts?.source || filterMode
     if (isMore) setLoadingMore(true)
     else setLoading(true)
     setError('')
 
     try {
       const params = new URLSearchParams()
+      params.set('source', activeSource)
       if (opts?.refresh) params.set('refresh', '1')
       if (opts?.pageToken) params.set('pageToken', opts.pageToken)
 
@@ -81,11 +85,6 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
         if (onLiveCountChange) {
           onLiveCountChange(data.liveCount || 0)
         }
-        // If no live recordings exist in the fetched batch, automatically fall back to 'all' so user sees videos
-        const hasLiveOrRecordings = incoming.some((v) => v.isLiveRecording)
-        if (!hasLiveOrRecordings && incoming.length > 0) {
-          setFilterMode('all')
-        }
       }
     } catch (err: any) {
       setError(err.message || 'Unable to load YouTube recordings')
@@ -97,11 +96,18 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
 
   useEffect(() => {
     if (isOpen) {
-      fetchRecordings()
+      fetchRecordings({ source: filterMode })
     } else {
       setSelectedVideo(null)
     }
   }, [isOpen])
+
+  function handleSwitchSource(nextSource: 'playlist' | 'channel') {
+    if (nextSource === filterMode) return
+    setFilterMode(nextSource)
+    setNextPageToken(null)
+    fetchRecordings({ source: nextSource })
+  }
 
   useEffect(() => {
     if (!isOpen) return
@@ -113,20 +119,12 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
   }, [isOpen, onClose])
 
   const filteredVideos = useMemo(() => {
-    let list = videos
-    if (filterMode === 'live_recordings') {
-      list = list.filter((v) => v.isLiveRecording)
-    }
     const q = searchQuery.trim().toLowerCase()
-    if (q) {
-      list = list.filter(
-        (v) => v.title.toLowerCase().includes(q) || v.description.toLowerCase().includes(q)
-      )
-    }
-    return list
-  }, [videos, filterMode, searchQuery])
-
-  const liveRecordingsCount = useMemo(() => videos.filter((v) => v.isLiveRecording).length, [videos])
+    if (!q) return videos
+    return videos.filter(
+      (v) => v.title.toLowerCase().includes(q) || v.description.toLowerCase().includes(q)
+    )
+  }, [videos, searchQuery])
 
   function handleCopyLink(video: YouTubeVideo) {
     navigator.clipboard.writeText(video.url)
@@ -203,7 +201,7 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
               </h2>
               <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                 Channel: <b style={{ color: 'var(--text-secondary)' }}>{channelTitle}</b> &bull;{' '}
-                {liveRecordingsCount} live recording{liveRecordingsCount === 1 ? '' : 's'} / {videos.length} total loaded
+                {videos.length} video{videos.length === 1 ? '' : 's'} loaded
               </div>
             </div>
           </div>
@@ -352,7 +350,7 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               type="button"
-              onClick={() => setFilterMode('live_recordings')}
+              onClick={() => handleSwitchSource('playlist')}
               style={{
                 padding: '6px 12px',
                 borderRadius: 8,
@@ -363,19 +361,19 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
                 alignItems: 'center',
                 gap: 6,
                 border:
-                  filterMode === 'live_recordings'
+                  filterMode === 'playlist'
                     ? '1px solid rgba(239, 68, 68, 0.5)'
                     : '1px solid var(--border)',
                 background:
-                  filterMode === 'live_recordings' ? 'rgba(220, 38, 38, 0.14)' : 'var(--bg-base)',
-                color: filterMode === 'live_recordings' ? '#f87171' : 'var(--text-secondary)',
+                  filterMode === 'playlist' ? 'rgba(220, 38, 38, 0.14)' : 'var(--bg-base)',
+                color: filterMode === 'playlist' ? '#f87171' : 'var(--text-secondary)',
               }}
             >
-              <Radio size={13} /> Live Recordings ({liveRecordingsCount})
+              <Radio size={13} /> Live Recordings (Unlisted &amp; Public)
             </button>
             <button
               type="button"
-              onClick={() => setFilterMode('all')}
+              onClick={() => handleSwitchSource('channel')}
               style={{
                 padding: '6px 12px',
                 borderRadius: 8,
@@ -386,12 +384,12 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
                 alignItems: 'center',
                 gap: 6,
                 border:
-                  filterMode === 'all' ? '1px solid rgba(59, 130, 246, 0.5)' : '1px solid var(--border)',
-                background: filterMode === 'all' ? 'rgba(59, 130, 246, 0.14)' : 'var(--bg-base)',
-                color: filterMode === 'all' ? 'var(--accent-blue)' : 'var(--text-secondary)',
+                  filterMode === 'channel' ? '1px solid rgba(59, 130, 246, 0.5)' : '1px solid var(--border)',
+                background: filterMode === 'channel' ? 'rgba(59, 130, 246, 0.14)' : 'var(--bg-base)',
+                color: filterMode === 'channel' ? 'var(--accent-blue)' : 'var(--text-secondary)',
               }}
             >
-              <Video size={13} /> All Channel Videos ({videos.length})
+              <Video size={13} /> All Channel Videos
             </button>
           </div>
 
@@ -448,18 +446,18 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
             <div style={{ padding: 44, textAlign: 'center', color: 'var(--text-muted)' }}>
               <Video size={30} style={{ margin: '0 auto 8px', opacity: 0.4 }} />
               <div style={{ fontSize: 13.5, fontWeight: 600 }}>
-                {filterMode === 'live_recordings'
-                  ? 'No public live recordings found in this batch.'
+                {filterMode === 'playlist'
+                  ? 'No recordings found in this playlist yet.'
                   : 'No matching videos found.'}
               </div>
-              {filterMode === 'live_recordings' && videos.length > 0 && (
+              {filterMode === 'playlist' && (
                 <button
                   type="button"
-                  onClick={() => setFilterMode('all')}
+                  onClick={() => handleSwitchSource('channel')}
                   className="btn-secondary"
                   style={{ marginTop: 12, fontSize: 12, padding: '6px 14px' }}
                 >
-                  View All Channel Videos ({videos.length})
+                  View All Channel Videos
                 </button>
               )}
             </div>
@@ -563,6 +561,28 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
                           LIVE REC
                         </span>
                       ) : null}
+
+                      {/* Unlisted Badge (top right) */}
+                      {video.privacyStatus === 'unlisted' && (
+                        <span
+                          style={{
+                            position: 'absolute',
+                            top: 8,
+                            right: 8,
+                            background: 'rgba(59, 130, 246, 0.9)',
+                            color: '#ffffff',
+                            fontSize: 10,
+                            fontWeight: 700,
+                            padding: '2px 7px',
+                            borderRadius: 5,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                          }}
+                        >
+                          <EyeOff size={10} /> UNLISTED
+                        </span>
+                      )}
 
                       {/* Duration */}
                       {video.duration && !isLive && (
