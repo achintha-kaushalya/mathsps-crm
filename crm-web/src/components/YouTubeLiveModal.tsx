@@ -14,10 +14,6 @@ import {
   Clock,
   Eye,
   AlertCircle,
-  Lock,
-  Globe,
-  EyeOff,
-  Link2,
 } from 'lucide-react'
 
 export interface YouTubeVideo {
@@ -31,7 +27,6 @@ export interface YouTubeVideo {
   viewCount: number
   liveBroadcastContent: 'live' | 'upcoming' | 'none'
   isLiveRecording: boolean
-  privacyStatus?: 'public' | 'unlisted' | 'private'
 }
 
 interface YouTubeLiveModalProps {
@@ -48,11 +43,6 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
   const [error, setError] = useState('')
   const [nextPageToken, setNextPageToken] = useState<string | null>(null)
   const [filterMode, setFilterMode] = useState<'live_recordings' | 'all'>('live_recordings')
-  const [privacyFilter, setPrivacyFilter] = useState<'all' | 'public' | 'unlisted' | 'private'>('all')
-  const [oauthConnected, setOauthConnected] = useState(false)
-  const [oauthConfigured, setOauthConfigured] = useState(false)
-  const [isAdmin, setIsAdmin] = useState(false)
-  const [disconnecting, setDisconnecting] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedVideo, setSelectedVideo] = useState<YouTubeVideo | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
@@ -80,9 +70,6 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
 
       if (data.channelTitle) setChannelTitle(data.channelTitle)
       setNextPageToken(data.nextPageToken || null)
-      setOauthConnected(Boolean(data.oauthConnected))
-      setOauthConfigured(Boolean(data.oauthConfigured))
-      setIsAdmin(Boolean(data.isAdmin))
 
       if (isMore) {
         setVideos((prev) => {
@@ -125,25 +112,10 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
     return () => window.removeEventListener('keydown', onKey)
   }, [isOpen, onClose])
 
-  async function handleDisconnectOAuth() {
-    setDisconnecting(true)
-    try {
-      const res = await fetch('/api/youtube/oauth/disconnect', { method: 'POST' })
-      if (res.ok) {
-        await fetchRecordings({ refresh: true })
-      }
-    } finally {
-      setDisconnecting(false)
-    }
-  }
-
   const filteredVideos = useMemo(() => {
     let list = videos
     if (filterMode === 'live_recordings') {
       list = list.filter((v) => v.isLiveRecording)
-    }
-    if (privacyFilter !== 'all') {
-      list = list.filter((v) => (v.privacyStatus || 'public') === privacyFilter)
     }
     const q = searchQuery.trim().toLowerCase()
     if (q) {
@@ -152,7 +124,7 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
       )
     }
     return list
-  }, [videos, filterMode, privacyFilter, searchQuery])
+  }, [videos, filterMode, searchQuery])
 
   const liveRecordingsCount = useMemo(() => videos.filter((v) => v.isLiveRecording).length, [videos])
 
@@ -362,98 +334,8 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
                 </button>
               </div>
             </div>
-            {selectedVideo.privacyStatus === 'private' && (
-              <div
-                style={{
-                  marginTop: 10,
-                  padding: '8px 12px',
-                  borderRadius: 8,
-                  background: 'rgba(245, 158, 11, 0.12)',
-                  border: '1px solid rgba(245, 158, 11, 0.35)',
-                  color: '#fbbf24',
-                  fontSize: 11.5,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                }}
-              >
-                <Lock size={13} />
-                <span>
-                  This video is <b>Private</b> on YouTube. To play it in the embed, this browser must be signed into the authorized YouTube Google account (or click <b>Open on YouTube</b>).
-                </span>
-              </div>
-            )}
           </div>
         )}
-
-        {/* OAuth Status & Unlisted/Private Access Bar */}
-        <div
-          style={{
-            padding: '8px 20px',
-            borderBottom: '1px solid var(--border)',
-            background: oauthConnected ? 'rgba(16, 185, 129, 0.06)' : 'rgba(245, 158, 11, 0.06)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 8,
-            fontSize: 12,
-          }}
-        >
-          {oauthConnected ? (
-            <>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#34d399', fontWeight: 600 }}>
-                <Check size={14} />
-                <span>YouTube OAuth Connected — Showing Public, Unlisted &amp; Private videos</span>
-              </div>
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={handleDisconnectOAuth}
-                  disabled={disconnecting}
-                  className="btn-secondary"
-                  style={{ padding: '3px 10px', fontSize: 11 }}
-                >
-                  {disconnecting ? 'Disconnecting...' : 'Disconnect OAuth'}
-                </button>
-              )}
-            </>
-          ) : (
-            <>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)' }}>
-                <Globe size={14} style={{ color: '#f59e0b' }} />
-                <span>
-                  Currently showing <b>Public</b> videos only. Connect YouTube OAuth to view <b>Unlisted &amp; Private</b> live recordings.
-                </span>
-              </div>
-              {isAdmin && (
-                oauthConfigured ? (
-                  <a
-                    href="/api/youtube/oauth/start"
-                    style={{
-                      padding: '4px 12px',
-                      borderRadius: 7,
-                      background: 'linear-gradient(135deg, #dc2626 0%, #ef4444 100%)',
-                      color: '#ffffff',
-                      fontSize: 11.5,
-                      fontWeight: 700,
-                      textDecoration: 'none',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                    }}
-                  >
-                    <Link2 size={12} /> Connect YouTube (Unlisted &amp; Private)
-                  </a>
-                ) : (
-                  <span style={{ fontSize: 11, color: '#fbbf24', fontWeight: 600 }}>
-                    Add GOOGLE_CLIENT_ID &amp; GOOGLE_CLIENT_SECRET in Vercel to enable OAuth
-                  </span>
-                )
-              )}
-            </>
-          )}
-        </div>
 
         {/* Filter & Search Bar */}
         <div
@@ -511,21 +393,6 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
             >
               <Video size={13} /> All Channel Videos ({videos.length})
             </button>
-
-            {oauthConnected && (
-              <select
-                value={privacyFilter}
-                onChange={(e) => setPrivacyFilter(e.target.value as any)}
-                className="input-field"
-                style={{ height: 32, fontSize: 12, padding: '0 10px', borderRadius: 8 }}
-                aria-label="Filter by privacy"
-              >
-                <option value="all">All Privacy</option>
-                <option value="public">Public</option>
-                <option value="unlisted">Unlisted</option>
-                <option value="private">Private</option>
-              </select>
-            )}
           </div>
 
           <div style={{ position: 'relative', minWidth: 220, flex: '1 1 240px', maxWidth: 320 }}>
@@ -696,33 +563,6 @@ export default function YouTubeLiveModal({ isOpen, onClose, onLiveCountChange }:
                           LIVE REC
                         </span>
                       ) : null}
-
-                      {/* Privacy Badge (top right) */}
-                      {video.privacyStatus && video.privacyStatus !== 'public' && (
-                        <span
-                          style={{
-                            position: 'absolute',
-                            top: 8,
-                            right: 8,
-                            background:
-                              video.privacyStatus === 'private'
-                                ? 'rgba(15, 23, 42, 0.88)'
-                                : 'rgba(59, 130, 246, 0.88)',
-                            color: '#ffffff',
-                            fontSize: 10,
-                            fontWeight: 700,
-                            padding: '2px 7px',
-                            borderRadius: 5,
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                            textTransform: 'uppercase',
-                          }}
-                        >
-                          {video.privacyStatus === 'private' ? <Lock size={10} /> : <EyeOff size={10} />}
-                          {video.privacyStatus}
-                        </span>
-                      )}
 
                       {/* Duration */}
                       {video.duration && !isLive && (
