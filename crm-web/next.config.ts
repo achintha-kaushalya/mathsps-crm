@@ -13,6 +13,7 @@ const nextConfig: NextConfig = {
       font-src 'self' https://fonts.gstatic.com data:;
       img-src 'self' data: blob: https:;
       connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.resend.com;
+      frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com;
       frame-ancestors 'none';
       form-action 'self';
       base-uri 'self';

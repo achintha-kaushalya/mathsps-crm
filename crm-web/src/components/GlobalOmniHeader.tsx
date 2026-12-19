@@ -12,9 +12,11 @@ import {
   Phone,
   ArrowRight,
   ChevronRight,
-  History
+  History,
+  Radio
 } from 'lucide-react'
 import { extractLmsNumber } from '@/lib/types'
+import YouTubeLiveModal from '@/components/YouTubeLiveModal'
 
 interface RecentItem {
   id: string
@@ -34,6 +36,8 @@ export default function GlobalOmniHeader() {
   const [loading, setLoading] = useState(false)
   const [results, setResults] = useState<{ students: any[]; leads: any[] }>({ students: [], leads: [] })
   const [recentItems, setRecentItems] = useState<RecentItem[]>([])
+  const [ytOpen, setYtOpen] = useState(false)
+  const [liveCount, setLiveCount] = useState(0)
 
   const modalInputRef = useRef<HTMLInputElement>(null)
   const debounceRef = useRef<NodeJS.Timeout | null>(null)
@@ -238,7 +242,54 @@ export default function GlobalOmniHeader() {
           </div>
         </div>
 
-        <div style={{ width: 60 }} />
+        {/* Upper-Right Fixed Red YouTube Live Recordings Button */}
+        <button
+          type="button"
+          onClick={() => setYtOpen(true)}
+          title="Access YouTube Live & Recordings"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 7,
+            padding: '6px 13px',
+            borderRadius: 9,
+            border: '1px solid rgba(255, 255, 255, 0.2)',
+            background: 'linear-gradient(135deg, #dc2626 0%, #ef4444 100%)',
+            color: '#ffffff',
+            fontSize: 12.5,
+            fontWeight: 700,
+            cursor: 'pointer',
+            flexShrink: 0,
+            whiteSpace: 'nowrap',
+            boxShadow: '0 2px 10px rgba(220, 38, 38, 0.35)',
+            transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+          }}
+          onMouseEnter={(e) => {
+            e.currentTarget.style.transform = 'translateY(-1px)'
+            e.currentTarget.style.boxShadow = '0 4px 16px rgba(220, 38, 38, 0.5)'
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.transform = 'translateY(0)'
+            e.currentTarget.style.boxShadow = '0 2px 10px rgba(220, 38, 38, 0.35)'
+          }}
+        >
+          <Radio size={14} />
+          <span>Live Recordings</span>
+          {liveCount > 0 && (
+            <span
+              style={{
+                background: '#ffffff',
+                color: '#dc2626',
+                fontSize: 10,
+                fontWeight: 800,
+                padding: '1px 5px',
+                borderRadius: 99,
+              }}
+            >
+              {liveCount} LIVE
+            </span>
+          )}
+        </button>
       </header>
 
       {/* ── Modal Command Palette (Clean & Concise) ── */}
@@ -676,6 +727,13 @@ export default function GlobalOmniHeader() {
           </div>
         </div>
       )}
+
+      {/* YouTube Live Recordings Modal */}
+      <YouTubeLiveModal
+        isOpen={ytOpen}
+        onClose={() => setYtOpen(false)}
+        onLiveCountChange={setLiveCount}
+      />
     </>
   )
 }
