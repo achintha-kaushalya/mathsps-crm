@@ -1000,11 +1000,16 @@ export default function ReportsPage() {
       }
     })
 
+    const totalGradeStudentCount = [5, 6, 7, 8, 9, 10, 11].reduce(
+      (sum, g) => sum + gradePayingStudentsMap[g].size,
+      0
+    )
+
     return {
       month: m,
       monthName: MONTH_NAMES[m - 1],
       studentCountsByGrade: {
-        0: allPayingStudentsSet.size,
+        0: totalGradeStudentCount,
         5: gradePayingStudentsMap[5].size,
         6: gradePayingStudentsMap[6].size,
         7: gradePayingStudentsMap[7].size,

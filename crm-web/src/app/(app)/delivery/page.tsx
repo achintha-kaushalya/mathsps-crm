@@ -52,6 +52,8 @@ interface DeliveryStudentItem {
   dispatched: boolean
   batch_id?: string
   dispatched_at?: string
+  needsPrevMonthTute?: boolean
+  prevMonthStatus?: 'NEW_STUDENT' | 'MISSED_PREV_MONTH' | 'HAD_PREV_MONTH'
 }
 
 interface DeliveryGroup {
@@ -88,6 +90,7 @@ export default function DeliveryPage() {
   const [selectedGrades, setSelectedGrades] = useState<number[]>([])
   const [selectedCourses, setSelectedCourses] = useState<string[]>([])
   const [includeStandaloneOnly, setIncludeStandaloneOnly] = useState(false)
+  const [prevMonthFilter, setPrevMonthFilter] = useState<'all' | 'needs_prev' | 'new_only' | 'missed_only'>('all')
   const [areaFilter, setAreaFilter] = useState('')
   const [areas, setAreas] = useState<string[]>([])
   const [search, setSearch] = useState('')
@@ -227,6 +230,55 @@ export default function DeliveryPage() {
         }
       }
 
+      // 2. Fetch previous month's paid student IDs to identify New Students & Students who missed previous month
+      const prevMonth = month === 1 ? 12 : month - 1
+      const prevYear = month === 1 ? year - 1 : year
+
+      const prevMonthPaidStudentIds = new Set<string>()
+      let pFrom = 0
+      let pHasMore = true
+      while (pHasMore) {
+        const { data: prevData, error: prevErr } = await supabase
+          .from('payments')
+          .select('student_id')
+          .eq('month', prevMonth)
+          .eq('year', prevYear)
+          .range(pFrom, pFrom + CHUNK_SIZE - 1)
+
+        if (prevErr) break
+        ;(prevData || []).forEach((r: any) => {
+          if (r.student_id) prevMonthPaidStudentIds.add(r.student_id)
+        })
+        if (!prevData || prevData.length < CHUNK_SIZE) pHasMore = false
+        else pFrom += CHUNK_SIZE
+      }
+
+      // 3. For students who did NOT pay in previous month, check if they have any payment BEFORE previous month
+      //    so we can distinguish brand-new students vs returning students who skipped the previous month.
+      const missingPrevStudentIds = Array.from(
+        new Set(
+          allRows
+            .map((r: any) => r.student_id)
+            .filter((sid: string) => sid && !prevMonthPaidStudentIds.has(sid))
+        )
+      )
+
+      const hadEarlierPaymentSet = new Set<string>()
+      const ID_CHUNK = 200
+      for (let i = 0; i < missingPrevStudentIds.length; i += ID_CHUNK) {
+        const chunkIds = missingPrevStudentIds.slice(i, i + ID_CHUNK)
+        const { data: earlierData } = await supabase
+          .from('payments')
+          .select('student_id, month, year')
+          .in('student_id', chunkIds)
+
+        ;(earlierData || []).forEach((p: any) => {
+          if (p.year < prevYear || (p.year === prevYear && p.month < prevMonth)) {
+            hadEarlierPaymentSet.add(p.student_id)
+          }
+        })
+      }
+
       const groupedMap: Record<string, DeliveryGroup> = {}
       const areaSet = new Set<string>()
 
@@ -237,6 +289,14 @@ export default function DeliveryPage() {
 
         const areaName = hh?.area || 'Unassigned Area'
         if (hh?.area) areaSet.add(hh.area)
+
+        const hasPrevMonth = prevMonthPaidStudentIds.has(stu.id)
+        const needsPrevMonthTute = !hasPrevMonth
+        const prevMonthStatus: 'NEW_STUDENT' | 'MISSED_PREV_MONTH' | 'HAD_PREV_MONTH' = hasPrevMonth
+          ? 'HAD_PREV_MONTH'
+          : hadEarlierPaymentSet.has(stu.id)
+          ? 'MISSED_PREV_MONTH'
+          : 'NEW_STUDENT'
 
         // Parse dispatch notes if saved in notes format: [DISPATCHED: BATCH_YYYYMMDD_HHMM]
         const isItemDispatched = (item.notes || '').includes('[DISPATCHED:')
@@ -283,6 +343,8 @@ export default function DeliveryPage() {
             dispatched: isItemDispatched,
             batch_id: batchId,
             dispatched_at: dispatchedAt,
+            needsPrevMonthTute,
+            prevMonthStatus,
           })
         }
       })
@@ -388,6 +450,15 @@ export default function DeliveryPage() {
           if (!hasStandalone) return false
         }
 
+        // Previous Month Tute Needed Filter (New or Missed Previous Month)
+        if (prevMonthFilter === 'needs_prev') {
+          if (!targetStudents.some(st => st.needsPrevMonthTute)) return false
+        } else if (prevMonthFilter === 'new_only') {
+          if (!targetStudents.some(st => st.prevMonthStatus === 'NEW_STUDENT')) return false
+        } else if (prevMonthFilter === 'missed_only') {
+          if (!targetStudents.some(st => st.prevMonthStatus === 'MISSED_PREV_MONTH')) return false
+        }
+
         // Text Search
         if (search.trim()) {
           const s = search.toLowerCase()
@@ -409,9 +480,9 @@ export default function DeliveryPage() {
 
         return true
       })
-  }, [allGroups, activeTab, areaFilter, selectedGrades, selectedCourses, includeStandaloneOnly, search, standaloneCourses, courseLabels])
+  }, [allGroups, activeTab, areaFilter, selectedGrades, selectedCourses, includeStandaloneOnly, prevMonthFilter, search, standaloneCourses, courseLabels])
 
-  // Helper: returns the exact student items in a household that match the active tab and current active filters (Grades, Courses, Standalone)
+  // Helper: returns the exact student items in a household that match the active tab and current active filters (Grades, Courses, Standalone, PrevMonth)
   function getActiveEligibleStudents(g: DeliveryGroup) {
     const baseList = activeTab === 'unexported'
       ? g.students.filter(st => !st.dispatched)
@@ -431,13 +502,34 @@ export default function DeliveryPage() {
         const isStandaloneCode = standaloneCourses.some(sc => sc.code === st.class_type)
         if (!isStandaloneCode && st.grade !== 0) return false
       }
+      // If Prev Month Tute filter active
+      if (prevMonthFilter === 'needs_prev' && !st.needsPrevMonthTute) return false
+      if (prevMonthFilter === 'new_only' && st.prevMonthStatus !== 'NEW_STUDENT') return false
+      if (prevMonthFilter === 'missed_only' && st.prevMonthStatus !== 'MISSED_PREV_MONTH') return false
       return true
     })
   }
 
+  // Previous month label helpers
+  const prevMonthIndex = month === 1 ? 11 : month - 2
+  const prevMonthShort = MONTH_NAMES[prevMonthIndex]?.slice(0, 3) || 'Prev'
+
   // Count summaries
   const unexportedCount = useMemo(() => allGroups.filter(g => !g.isDispatched).length, [allGroups])
   const dispatchedCount = useMemo(() => allGroups.filter(g => g.isDispatched).length, [allGroups])
+  const prevMonthSummaryCounts = useMemo(() => {
+    const activeList = allGroups.filter(g => (activeTab === 'unexported' ? !g.isDispatched : g.isDispatched))
+    let needsPrev = 0
+    let newOnly = 0
+    let missedOnly = 0
+    activeList.forEach(g => {
+      const sts = activeTab === 'unexported' ? g.students.filter(s => !s.dispatched) : g.students
+      if (sts.some(s => s.needsPrevMonthTute)) needsPrev++
+      if (sts.some(s => s.prevMonthStatus === 'NEW_STUDENT')) newOnly++
+      if (sts.some(s => s.prevMonthStatus === 'MISSED_PREV_MONTH')) missedOnly++
+    })
+    return { needsPrev, newOnly, missedOnly }
+  }, [allGroups, activeTab])
 
   const totalTutesCount = useMemo(() => {
     return visibleGroups.reduce((acc, g) => {
@@ -505,6 +597,7 @@ export default function DeliveryPage() {
       'Address',
       'Phone Number',
       'Enroll Classes & Tute',
+      `Prev Month Tute (${prevMonthShort})`,
     ]
 
     const rows: string[][] = []
@@ -517,6 +610,11 @@ export default function DeliveryPage() {
       itemsToExport.forEach(st => {
         paymentIdsToUpdate.push(st.paymentId)
         const courseName = courseLabels[st.class_type] || CLASS_LABELS[st.class_type] || st.class_type
+        const prevTag = st.needsPrevMonthTute
+          ? st.prevMonthStatus === 'NEW_STUDENT'
+            ? `YES (NEW - Send ${prevMonthShort})`
+            : `YES (MISSED ${prevMonthShort})`
+          : 'NO'
         rows.push([
           `"${itemNumber}"`,
           `"${st.ps_code}"`,
@@ -526,6 +624,7 @@ export default function DeliveryPage() {
           `"${(g.address || '').replace(/"/g, '""')}"`,
           `"${(g.parent_phone || '').replace(/"/g, '""')}"`,
           `"${courseName.replace(/"/g, '""')}"`,
+          `"${prevTag}"`,
         ])
       })
     })
@@ -922,7 +1021,10 @@ export default function DeliveryPage() {
         const uniquePsCodes = Array.from(new Set(studentsToPrint.map(s => s.ps_code))).join(', ')
         const courseLines = studentsToPrint.map(st => {
           const cName = courseLabels[st.class_type] || CLASS_LABELS[st.class_type] || st.class_type
-          return `Gr ${st.grade || '—'} &bull; <b>${cName}</b>`
+          const prevBadge = st.needsPrevMonthTute
+            ? ` <span style="border:1px solid #000; padding:0 4px; font-size:8pt; font-weight:bold;">+ SEND ${prevMonthShort.toUpperCase()} TUTE (${st.prevMonthStatus === 'NEW_STUDENT' ? 'NEW' : 'MISSED ' + prevMonthShort.toUpperCase()})</span>`
+            : ''
+          return `Gr ${st.grade || '—'} &bull; <b>${cName}</b>${prevBadge}`
         }).join('<br/>')
 
         return `
@@ -1536,6 +1638,47 @@ export default function DeliveryPage() {
             </div>
           </div>
 
+          {/* Previous Month Tute Needed Filter Row */}
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 8,
+            paddingTop: 10,
+            borderTop: '1px dashed var(--border)'
+          }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', marginRight: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
+              <AlertCircle size={13} style={{ color: '#f59e0b' }} /> Prev. Month Tute ({prevMonthShort}):
+            </div>
+            {[
+              { id: 'all', label: 'All Packs' },
+              { id: 'needs_prev', label: `Needs ${prevMonthShort} Tute (${prevMonthSummaryCounts.needsPrev})` },
+              { id: 'new_only', label: `New Students (${prevMonthSummaryCounts.newOnly})` },
+              { id: 'missed_only', label: `Missed ${prevMonthShort} (${prevMonthSummaryCounts.missedOnly})` },
+            ].map(opt => {
+              const active = prevMonthFilter === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setPrevMonthFilter(opt.id as any)}
+                  style={{
+                    padding: '4px 10px',
+                    borderRadius: 20,
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    border: active ? '1px solid #f59e0b' : '1px solid var(--border)',
+                    background: active ? 'rgba(245, 158, 11, 0.16)' : 'var(--bg-base)',
+                    color: active ? '#fbbf24' : 'var(--text-secondary)',
+                  }}
+                >
+                  {opt.label}
+                </button>
+              )
+            })}
+          </div>
+
           {/* Bottom Row: Multi-Choice Grade Pills & Presets */}
           <div style={{
             display: 'flex',
@@ -1979,11 +2122,27 @@ export default function DeliveryPage() {
                                 opacity: isEligibleInBatch || !isPending ? 1 : 0.65
                               }}
                             >
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, overflow: 'hidden' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, overflow: 'hidden', flexWrap: 'wrap' }}>
                                 <Package size={14} style={{ color: isEligibleInBatch ? '#ea580c' : isPending ? '#94a3b8' : '#10b981', flexShrink: 0 }} />
                                 <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: isEligibleInBatch ? 'var(--text-primary)' : 'var(--text-muted)' }}>
                                   <strong style={{ color: isEligibleInBatch ? 'var(--accent-blue)' : 'var(--text-muted)', marginRight: 4 }}>{st.ps_code}</strong> · {st.full_name} <span style={{ color: 'var(--text-secondary)' }}>(Gr {st.grade})</span> — {courseLabels[st.class_type] || CLASS_LABELS[st.class_type] || st.class_type}
                                 </span>
+                                {st.needsPrevMonthTute && (
+                                  <span style={{
+                                    fontSize: 10,
+                                    fontWeight: 700,
+                                    padding: '2px 7px',
+                                    borderRadius: 6,
+                                    background: st.prevMonthStatus === 'NEW_STUDENT' ? 'rgba(245, 158, 11, 0.18)' : 'rgba(239, 68, 68, 0.16)',
+                                    color: st.prevMonthStatus === 'NEW_STUDENT' ? '#fbbf24' : '#f87171',
+                                    border: `1px solid ${st.prevMonthStatus === 'NEW_STUDENT' ? 'rgba(245, 158, 11, 0.4)' : 'rgba(239, 68, 68, 0.35)'}`,
+                                    whiteSpace: 'nowrap'
+                                  }}>
+                                    {st.prevMonthStatus === 'NEW_STUDENT'
+                                      ? `NEW • Send ${prevMonthShort} Tute`
+                                      : `MISSED ${prevMonthShort.toUpperCase()} • Send ${prevMonthShort} Tute`}
+                                  </span>
+                                )}
                               </div>
 
                               <span style={{
