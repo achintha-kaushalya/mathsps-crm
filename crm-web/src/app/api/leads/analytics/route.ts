@@ -46,7 +46,7 @@ export async function GET(req: Request) {
     if (firstError) throw firstError
     if (firstBatch) allLeads.push(...firstBatch)
 
-    const totalRows = Math.min(totalCount || 0, 30000)
+    const totalRows = Math.min(totalCount || 0, 100000)
     
     // Fetch remaining batches with bounded concurrency (max 5 parallel pages at a time)
     if (totalRows > pageSize) {

@@ -175,7 +175,9 @@ export async function requireAuth(
       const perms = JSON.parse(member.notes)
       if (perms.sub_role) subRole = perms.sub_role
       if (perms.allowed_members) allowedMembers = perms.allowed_members
-      if (perms.can_view_all !== undefined) canViewAll = perms.can_view_all
+      if (effectiveRole !== 'admin' && effectiveRole !== 'owner' && perms.can_view_all !== undefined) {
+        canViewAll = perms.can_view_all
+      }
     } catch {}
   }
 
