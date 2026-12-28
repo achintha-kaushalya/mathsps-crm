@@ -1018,19 +1018,27 @@ export default function DeliveryPage() {
       const renderBottomCell = (g: typeof g1) => {
         if (!g) return '<td style="width:50%; border:none;"></td>'
         const studentsToPrint = getActiveEligibleStudents(g)
-        const uniquePsCodes = Array.from(new Set(studentsToPrint.map(s => s.ps_code))).join(', ')
+        const psWithStatus = Array.from(
+          new Map(
+            studentsToPrint.map(s => [
+              s.ps_code,
+              s.needsPrevMonthTute
+                ? s.prevMonthStatus === 'NEW_STUDENT'
+                  ? `${s.ps_code} [NEW &bull; +${prevMonthShort.toUpperCase()} TUTE]`
+                  : `${s.ps_code} [MISSED ${prevMonthShort.toUpperCase()} &bull; +${prevMonthShort.toUpperCase()} TUTE]`
+                : `${s.ps_code} [REGULAR]`
+            ])
+          ).values()
+        ).join(', ')
         const courseLines = studentsToPrint.map(st => {
           const cName = courseLabels[st.class_type] || CLASS_LABELS[st.class_type] || st.class_type
-          const prevBadge = st.needsPrevMonthTute
-            ? ` <span style="border:1px solid #000; padding:0 4px; font-size:8pt; font-weight:bold;">+ SEND ${prevMonthShort.toUpperCase()} TUTE (${st.prevMonthStatus === 'NEW_STUDENT' ? 'NEW' : 'MISSED ' + prevMonthShort.toUpperCase()})</span>`
-            : ''
-          return `Gr ${st.grade || '—'} &bull; <b>${cName}</b>${prevBadge}`
+          return `Gr ${st.grade || '—'} &bull; <b>${cName}</b>`
         }).join('<br/>')
 
         return `
           <td style="width:50%; vertical-align:bottom; padding:4px 10px 8px 10px; border-left:2px solid #000; border-right:2px solid #000; border-bottom:2px solid #000; border-top:1.5px dashed #000; text-align:right; font-family:Arial, sans-serif; page-break-inside:avoid; break-inside:avoid; mso-cant-split:true;">
             <div style="display:inline-block; border:1.5px solid #000; padding:1px 6px; font-size:9pt; font-weight:bold; margin-bottom:3px;">
-              PS: ${uniquePsCodes || '—'}
+              PS: ${psWithStatus || '—'}
             </div>
             <div style="font-size:9pt; line-height:1.25; color:#111;">
               ${courseLines}
