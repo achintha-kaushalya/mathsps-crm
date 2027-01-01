@@ -13,10 +13,13 @@ export async function POST(request: Request) {
     const { auth } = authResult
 
     const body = await request.json()
-    const { leadIds, batchId, settlementRecord, adminPassword } = body
+    const { leadIds = [], paymentIds = [], batchId, settlementRecord, adminPassword } = body
 
-    if (!Array.isArray(leadIds) || leadIds.length === 0) {
-      return apiError('At least one lead ID is required to settle commissions.', 400)
+    const hasLeads = Array.isArray(leadIds) && leadIds.length > 0
+    const hasPayments = Array.isArray(paymentIds) && paymentIds.length > 0
+
+    if (!hasLeads && !hasPayments) {
+      return apiError('At least one lead ID or payment ID is required to settle commissions.', 400)
     }
 
     if (!batchId) {
@@ -41,44 +44,84 @@ export async function POST(request: Request) {
     }
 
     // 3. Update all target leads with [SETTLED: batchId] tag in comments
-    // Fetch current comments for target leads in chunks of 200
     const CHUNK_SIZE = 200
     let updatedCount = 0
 
-    for (let i = 0; i < leadIds.length; i += CHUNK_SIZE) {
-      const chunkIds = leadIds.slice(i, i + CHUNK_SIZE)
-      const { data: leadsChunk, error: fetchErr } = await auth.supabaseAdmin
-        .from('leads')
-        .select('id, comments')
-        .in('id', chunkIds)
+    if (hasLeads) {
+      for (let i = 0; i < leadIds.length; i += CHUNK_SIZE) {
+        const chunkIds = leadIds.slice(i, i + CHUNK_SIZE)
+        const { data: leadsChunk, error: fetchErr } = await auth.supabaseAdmin
+          .from('leads')
+          .select('id, comments')
+          .in('id', chunkIds)
 
-      if (fetchErr) throw fetchErr
+        if (fetchErr) throw fetchErr
 
-      if (leadsChunk && leadsChunk.length > 0) {
-        // Run updates concurrently in slices of 15 to ensure speed and reliability
-        const PARALLEL_SIZE = 15
-        for (let j = 0; j < leadsChunk.length; j += PARALLEL_SIZE) {
-          const slice = leadsChunk.slice(j, j + PARALLEL_SIZE)
-          await Promise.all(
-            slice.map(async (lead) => {
-              const oldComments = (lead.comments || '').trim()
-              if (oldComments.includes(`[SETTLED:${batchId}]`)) {
+        if (leadsChunk && leadsChunk.length > 0) {
+          const PARALLEL_SIZE = 15
+          for (let j = 0; j < leadsChunk.length; j += PARALLEL_SIZE) {
+            const slice = leadsChunk.slice(j, j + PARALLEL_SIZE)
+            await Promise.all(
+              slice.map(async (lead) => {
+                const oldComments = (lead.comments || '').trim()
+                if (oldComments.includes(`[SETTLED:${batchId}]`)) {
+                  updatedCount++
+                  return
+                }
+                const newComments = oldComments ? `${oldComments} [SETTLED:${batchId}]` : `[SETTLED:${batchId}]`
+                const { error: updErr } = await auth.supabaseAdmin
+                  .from('leads')
+                  .update({ comments: newComments })
+                  .eq('id', lead.id)
+
+                if (updErr) {
+                  console.error(`Failed to mark lead ${lead.id} as settled:`, updErr)
+                  throw updErr
+                }
                 updatedCount++
-                return
-              }
-              const newComments = oldComments ? `${oldComments} [SETTLED:${batchId}]` : `[SETTLED:${batchId}]`
-              const { error: updErr } = await auth.supabaseAdmin
-                .from('leads')
-                .update({ comments: newComments })
-                .eq('id', lead.id)
+              })
+            )
+          }
+        }
+      }
+    }
 
-              if (updErr) {
-                console.error(`Failed to mark lead ${lead.id} as settled:`, updErr)
-                throw updErr
-              }
-              updatedCount++
-            })
-          )
+    // 3b. Update all target auto-verified payments with [COMM_SETTLED:batchId] tag in notes
+    if (hasPayments) {
+      for (let i = 0; i < paymentIds.length; i += CHUNK_SIZE) {
+        const chunkIds = paymentIds.slice(i, i + CHUNK_SIZE)
+        const { data: pmtsChunk, error: fetchErr } = await auth.supabaseAdmin
+          .from('payments')
+          .select('id, notes')
+          .in('id', chunkIds)
+
+        if (fetchErr) throw fetchErr
+
+        if (pmtsChunk && pmtsChunk.length > 0) {
+          const PARALLEL_SIZE = 15
+          for (let j = 0; j < pmtsChunk.length; j += PARALLEL_SIZE) {
+            const slice = pmtsChunk.slice(j, j + PARALLEL_SIZE)
+            await Promise.all(
+              slice.map(async (pmt) => {
+                const oldNotes = (pmt.notes || '').trim()
+                if (oldNotes.includes(`[COMM_SETTLED:${batchId}]`)) {
+                  updatedCount++
+                  return
+                }
+                const newNotes = oldNotes ? `${oldNotes} [COMM_SETTLED:${batchId}]` : `[COMM_SETTLED:${batchId}]`
+                const { error: updErr } = await auth.supabaseAdmin
+                  .from('payments')
+                  .update({ notes: newNotes })
+                  .eq('id', pmt.id)
+
+                if (updErr) {
+                  console.error(`Failed to mark payment ${pmt.id} as commission-settled:`, updErr)
+                  throw updErr
+                }
+                updatedCount++
+              })
+            )
+          }
         }
       }
     }

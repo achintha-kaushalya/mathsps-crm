@@ -74,6 +74,42 @@ export async function POST(request: Request) {
       }
     }
 
+    // 3b. Also find all auto-verified payments carrying the [COMM_SETTLED:batchId] tag
+    const paymentTag = `[COMM_SETTLED:${batchId}]`
+    const { data: settledPayments, error: pmtFetchErr } = await auth.supabaseAdmin
+      .from('payments')
+      .select('id, notes')
+      .ilike('notes', `%${paymentTag}%`)
+
+    if (pmtFetchErr) throw pmtFetchErr
+
+    if (settledPayments && settledPayments.length > 0) {
+      const PARALLEL_SIZE = 15
+      for (let i = 0; i < settledPayments.length; i += PARALLEL_SIZE) {
+        const slice = settledPayments.slice(i, i + PARALLEL_SIZE)
+        await Promise.all(
+          slice.map(async (pmt) => {
+            const rawNotes = pmt.notes || ''
+            const cleaned = rawNotes
+              .replace(paymentTag, '')
+              .replace(/\s{2,}/g, ' ')
+              .trim()
+
+            const { error: updErr } = await auth.supabaseAdmin
+              .from('payments')
+              .update({ notes: cleaned || null })
+              .eq('id', pmt.id)
+
+            if (updErr) {
+              console.error(`Failed to revert payment ${pmt.id}:`, updErr)
+              throw updErr
+            }
+            revertedCount++
+          })
+        )
+      }
+    }
+
     // 4. Update the settlement record in Admin User notes to 'REVERTED'
     let { data: adminRecord } = await auth.supabaseAdmin
       .from('members')

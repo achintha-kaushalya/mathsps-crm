@@ -52,6 +52,10 @@ export default function AnalyticsDashboard() {
   const [rateG9, setRateG9] = useState<number>(70)
   const [rateG10_11, setRateG10_11] = useState<number>(75)
   const [commissionViewFilter, setCommissionViewFilter] = useState<'current_active' | 'all_paid'>('current_active')
+  const [commissionSource, setCommissionSource] = useState<'auto' | 'manual'>('auto')
+  const [autoCommissions, setAutoCommissions] = useState<any[]>([])
+  const [loadingAutoCommissions, setLoadingAutoCommissions] = useState(false)
+  const [showAutoAuditTrail, setShowAutoAuditTrail] = useState(true)
   const [settlementSuccess, setSettlementSuccess] = useState<string>('')
   const [settlingModalOpen, setSettlingModalOpen] = useState(false)
   const [settleTargetMember, setSettleTargetMember] = useState<string | null>(null) // null = all members, string = specific member name
@@ -172,6 +176,7 @@ export default function AnalyticsDashboard() {
         fetchAllPaymentsThisMonth(),
         supabase.from('students').select('*', { count: 'exact', head: true }).not('created_by', 'ilike', '%Auto-Pre-generated%'),
       ])
+      fetchAutoCommissions(commissionViewFilter === 'all_paid')
 
       setLeads(leadsData || [])
       const rev = pmts
@@ -281,6 +286,24 @@ export default function AnalyticsDashboard() {
     return found
   }
 
+  async function fetchAutoCommissions(includeSettled = false) {
+    setLoadingAutoCommissions(true)
+    try {
+      const res = await fetch(
+        `/api/leads/auto-commissions?windowDays=30&includeSettled=${includeSettled ? '1' : '0'}&_t=${Date.now()}`,
+        { cache: 'no-store' }
+      )
+      if (res.ok) {
+        const json = await res.json()
+        setAutoCommissions(json.data?.items || [])
+      }
+    } catch (e) {
+      console.error('Failed to fetch auto commissions:', e)
+    } finally {
+      setLoadingAutoCommissions(false)
+    }
+  }
+
   // Settle / Clear Current Active Commissions and log history (All or Single Member)
   async function executeCommissionSettlement(e: React.FormEvent) {
     e.preventDefault()
@@ -298,22 +321,36 @@ export default function AnalyticsDashboard() {
       const prefix = settleTargetMember ? `COMM_${settleTargetMember.toUpperCase().replace(/\s+/g, '_')}_` : 'COMM_'
       const batchId = `${prefix}${timeStampStr}`
 
-      // Filter paid members and leads based on target
+      // Filter paid members based on target
       const targetMembersList = settleTargetMember
         ? paidMembersList.filter(m => m.name.toLowerCase() === settleTargetMember.toLowerCase())
         : paidMembersList
 
-      const leadsToMark = paidLeads.filter(l => {
-        if (!l.id) return false
-        if (settleTargetMember) {
-          const assigned = (l.assigned_member || 'Unassigned').trim().toLowerCase()
-          return assigned === settleTargetMember.trim().toLowerCase()
-        }
-        return true
-      })
+      const isAuto = commissionSource === 'auto'
 
-      if (leadsToMark.length === 0 || targetMembersList.length === 0) {
-        throw new Error('No unsettled leads found for the selected member/target.')
+      const autoItemsToMark = isAuto
+        ? autoCommissions.filter(item => {
+            if (!item.paymentId || item.settledBatchId) return false
+            if (settleTargetMember) {
+              return (item.memberName || 'Unassigned').trim().toLowerCase() === settleTargetMember.trim().toLowerCase()
+            }
+            return true
+          })
+        : []
+
+      const leadsToMark = !isAuto
+        ? paidLeads.filter(l => {
+            if (!l.id) return false
+            if (settleTargetMember) {
+              const assigned = (l.assigned_member || 'Unassigned').trim().toLowerCase()
+              return assigned === settleTargetMember.trim().toLowerCase()
+            }
+            return true
+          })
+        : []
+
+      if ((isAuto ? autoItemsToMark.length === 0 : leadsToMark.length === 0) || targetMembersList.length === 0) {
+        throw new Error('No unsettled paid items found for the selected member/target.')
       }
 
       // 1. Prepare settlement record
@@ -332,7 +369,8 @@ export default function AnalyticsDashboard() {
         settled_at: now.toISOString(),
         settled_by: currentMemberName || 'Admin',
         target_member: settleTargetMember || 'ALL_MEMBERS',
-        lead_count: leadsToMark.length,
+        source_mode: isAuto ? 'AUTO_VERIFIED' : 'MANUAL_TICKS',
+        lead_count: isAuto ? autoItemsToMark.length : leadsToMark.length,
         total_paid_classes: settledClassesCount,
         total_commission_amount: settledAmount,
         rates_used: { g6_8: rateG6_8, g9: rateG9, g10_11: rateG10_11 },
@@ -344,7 +382,8 @@ export default function AnalyticsDashboard() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          leadIds: leadsToMark.map(l => l.id),
+          leadIds: isAuto ? [] : leadsToMark.map(l => l.id),
+          paymentIds: isAuto ? autoItemsToMark.map(i => i.paymentId) : [],
           batchId,
           settlementRecord,
           adminPassword: adminPasswordForSettle
@@ -357,15 +396,20 @@ export default function AnalyticsDashboard() {
       }
 
       // 3. Optimistic instant local update so commission view resets immediately
-      const settledIdSet = new Set(leadsToMark.map(l => l.id))
-      setLeads(prev => prev.map(l => {
-        if (settledIdSet.has(l.id)) {
-          const oldComments = (l.comments || '').trim()
-          const newComments = oldComments ? `${oldComments} [SETTLED:${batchId}]` : `[SETTLED:${batchId}]`
-          return { ...l, comments: newComments }
-        }
-        return l
-      }))
+      if (isAuto) {
+        const settledPmtSet = new Set(autoItemsToMark.map(i => i.paymentId))
+        setAutoCommissions(prev => prev.filter(i => !settledPmtSet.has(i.paymentId)))
+      } else {
+        const settledIdSet = new Set(leadsToMark.map(l => l.id))
+        setLeads(prev => prev.map(l => {
+          if (settledIdSet.has(l.id)) {
+            const oldComments = (l.comments || '').trim()
+            const newComments = oldComments ? `${oldComments} [SETTLED:${batchId}]` : `[SETTLED:${batchId}]`
+            return { ...l, comments: newComments }
+          }
+          return l
+        }))
+      }
 
       const targetLabel = settleTargetMember ? `for ${settleTargetMember}` : 'for all team members'
       setSettlingModalOpen(false)
@@ -579,8 +623,30 @@ export default function AnalyticsDashboard() {
     return allPaidLeads.filter(l => !(l.comments && l.comments.includes('[SETTLED:')))
   }, [allPaidLeads, commissionViewFilter])
 
+  const filteredAutoCommissions = useMemo(() => {
+    return autoCommissions.filter(item => {
+      if (commissionViewFilter === 'current_active' && item.settledBatchId) return false
+      if (filterStart || filterEnd) {
+        const d = (item.paymentDate || '').slice(0, 10)
+        if (filterStart && d < filterStart) return false
+        if (filterEnd && d > filterEnd) return false
+      }
+      return true
+    })
+  }, [autoCommissions, commissionViewFilter, filterStart, filterEnd])
+
   const paidMemberGradeMatrix = useMemo(() => {
     const matrix: Record<string, Record<string, number>> = {}
+    if (commissionSource === 'auto') {
+      filteredAutoCommissions.forEach(item => {
+        const m = item.memberName || 'Unassigned'
+        if (!matrix[m]) matrix[m] = {}
+        const g = GRADES.includes(String(item.grade)) ? String(item.grade) : 'Other'
+        matrix[m][g] = (matrix[m][g] || 0) + 1
+      })
+      return matrix
+    }
+
     paidLeads.forEach(l => {
       const m = l.assigned_member || 'Unassigned'
       if (!matrix[m]) matrix[m] = {}
@@ -595,10 +661,18 @@ export default function AnalyticsDashboard() {
       }
     })
     return matrix
-  }, [paidLeads])
+  }, [commissionSource, filteredAutoCommissions, paidLeads])
 
   const paidGradeTotals = useMemo(() => {
     const t: Record<string, number> = {}
+    if (commissionSource === 'auto') {
+      filteredAutoCommissions.forEach(item => {
+        const g = GRADES.includes(String(item.grade)) ? String(item.grade) : 'Other'
+        t[g] = (t[g] || 0) + 1
+      })
+      return t
+    }
+
     paidLeads.forEach(l => {
       const gradesToCount = extractGrades(l.grade)
       if (gradesToCount.length > 0) {
@@ -610,7 +684,7 @@ export default function AnalyticsDashboard() {
       }
     })
     return t
-  }, [paidLeads])
+  }, [commissionSource, filteredAutoCommissions, paidLeads])
 
   // Helper to compute commission for a given grade count distribution
   // G6-8: rateG6_8 (default Rs. 65), G9: rateG9 (default Rs. 70), G10-11: rateG10_11 (default Rs. 75)
@@ -625,20 +699,29 @@ export default function AnalyticsDashboard() {
 
   const paidMembersList = useMemo(() => {
     const counts: Record<string, number> = {}
-    paidLeads.forEach(l => {
-      const m = l.assigned_member || 'Unassigned'
-      const gradesToCount = extractGrades(l.grade)
-      const count = Math.max(1, gradesToCount.length)
-      counts[m] = (counts[m] || 0) + count
-    })
+    if (commissionSource === 'auto') {
+      filteredAutoCommissions.forEach(item => {
+        const m = item.memberName || 'Unassigned'
+        counts[m] = (counts[m] || 0) + 1
+      })
+    } else {
+      paidLeads.forEach(l => {
+        const m = l.assigned_member || 'Unassigned'
+        const gradesToCount = extractGrades(l.grade)
+        const count = Math.max(1, gradesToCount.length)
+        counts[m] = (counts[m] || 0) + count
+      })
+    }
     return Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([name, totalPaidClasses]) => {
       const gradeCounts = paidMemberGradeMatrix[name] || {}
       const commissionAmount = computeCommissionFromGradeCounts(gradeCounts)
       return { name, totalPaidClasses, commissionAmount }
     })
-  }, [paidLeads, paidMemberGradeMatrix, rateG6_8, rateG9, rateG10_11])
+  }, [commissionSource, filteredAutoCommissions, paidLeads, paidMemberGradeMatrix, rateG6_8, rateG9, rateG10_11])
 
-  const totalPaidConversions = paidLeads.length
+  const totalPaidConversions = commissionSource === 'auto'
+    ? new Set(filteredAutoCommissions.map(i => i.studentId)).size
+    : paidLeads.length
   const totalPaidClassesCount = Object.values(paidGradeTotals).reduce((sum, c) => sum + c, 0)
   const totalCommissionAmount = paidMembersList.reduce((acc, m) => acc + m.commissionAmount, 0)
 
@@ -1564,6 +1647,38 @@ export default function AnalyticsDashboard() {
                   </div>
                 </div>
 
+                {/* Source Mode Switcher: Auto-Verified DB vs Manual Ticks */}
+                <div style={{
+                  display: 'flex', background: 'var(--bg-base, #f1f5f9)', padding: 3, borderRadius: 8,
+                  border: '1px solid var(--border)'
+                }}>
+                  <button
+                    type="button"
+                    onClick={() => setCommissionSource('auto')}
+                    style={{
+                      border: 'none',
+                      background: commissionSource === 'auto' ? 'linear-gradient(135deg, #059669 0%, #10b981 100%)' : 'transparent',
+                      color: commissionSource === 'auto' ? '#ffffff' : 'var(--text-muted)',
+                      fontWeight: 700, fontSize: 11.5, padding: '5px 12px', borderRadius: 6, cursor: 'pointer',
+                      display: 'inline-flex', alignItems: 'center', gap: 5
+                    }}
+                  >
+                    <Sparkles size={12} /> Auto-Verified (30d First-Call)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCommissionSource('manual')}
+                    style={{
+                      border: 'none',
+                      background: commissionSource === 'manual' ? 'var(--bg-card, #ffffff)' : 'transparent',
+                      color: commissionSource === 'manual' ? 'var(--accent-blue)' : 'var(--text-muted)',
+                      fontWeight: 700, fontSize: 11.5, padding: '5px 12px', borderRadius: 6, cursor: 'pointer',
+                    }}
+                  >
+                    Manual Lead Ticks
+                  </button>
+                </div>
+
                 {/* Filter Toggle: Current Active Period vs All Paid Leads */}
                 <div style={{
                   display: 'flex', background: 'var(--bg-base, #f1f5f9)', padding: 3, borderRadius: 8,
@@ -1571,7 +1686,10 @@ export default function AnalyticsDashboard() {
                 }}>
                   <button
                     type="button"
-                    onClick={() => setCommissionViewFilter('current_active')}
+                    onClick={() => {
+                      setCommissionViewFilter('current_active')
+                      fetchAutoCommissions(false)
+                    }}
                     style={{
                       border: 'none',
                       background: commissionViewFilter === 'current_active' ? 'var(--bg-card, #ffffff)' : 'transparent',
@@ -1584,7 +1702,10 @@ export default function AnalyticsDashboard() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setCommissionViewFilter('all_paid')}
+                    onClick={() => {
+                      setCommissionViewFilter('all_paid')
+                      fetchAutoCommissions(true)
+                    }}
                     style={{
                       border: 'none',
                       background: commissionViewFilter === 'all_paid' ? 'var(--bg-card, #ffffff)' : 'transparent',
@@ -1882,12 +2003,122 @@ export default function AnalyticsDashboard() {
 
               {paidMembersList.length === 0 && (
                 <div style={{ padding: 30, textAlign: 'center', color: 'var(--text-muted)' }}>
-                  {commissionViewFilter === 'current_active'
-                    ? 'All past commissions have been cleared! No unsettled paid leads in current cycle.'
-                    : 'No leads with Paid ticks found in database.'}
+                  {loadingAutoCommissions && commissionSource === 'auto'
+                    ? 'Matching first-month student payments against call center leads (30-day window)...'
+                    : commissionViewFilter === 'current_active'
+                    ? 'All past commissions have been cleared! No unsettled paid items in current cycle.'
+                    : 'No paid conversions found in database.'}
                 </div>
               )}
             </div>
+
+            {/* Auto-Verified Conversion Audit Trail (Human Verification Table) */}
+            {commissionSource === 'auto' && filteredAutoCommissions.length > 0 && (
+              <div className="glass-card" style={{ overflow: 'hidden', marginTop: 18 }}>
+                <div
+                  onClick={() => setShowAutoAuditTrail(prev => !prev)}
+                  style={{
+                    padding: '14px 20px',
+                    borderBottom: showAutoAuditTrail ? '1px solid var(--border)' : 'none',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    cursor: 'pointer'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <CheckCircle2 size={16} style={{ color: '#10b981' }} />
+                    <span style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--text-primary)' }}>
+                      Auto-Verified Conversion Audit Trail ({filteredAutoCommissions.length} paid classes)
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      (First-call member &bull; New student first paid month &bull; Within 30 days)
+                    </span>
+                  </div>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--accent-blue)' }}>
+                    {showAutoAuditTrail ? 'Hide Details ▲' : 'Show Details ▼'}
+                  </span>
+                </div>
+
+                {showAutoAuditTrail && (
+                  <div style={{ overflowX: 'auto', maxHeight: 420 }}>
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>First Call Member</th>
+                          <th>PS Code &amp; Student</th>
+                          <th>Phone</th>
+                          <th>Call → Paid</th>
+                          <th>Class &amp; Grade</th>
+                          <th style={{ textAlign: 'right' }}>Paid (Rs.)</th>
+                          <th style={{ textAlign: 'right' }}>Comm.</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredAutoCommissions.slice(0, 150).map((item: any) => {
+                          const gNum = String(item.grade)
+                          const rate = ['6', '7', '8'].includes(gNum)
+                            ? rateG6_8
+                            : gNum === '9'
+                            ? rateG9
+                            : ['10', '11'].includes(gNum)
+                            ? rateG10_11
+                            : rateG6_8
+                          return (
+                            <tr key={item.paymentId}>
+                              <td style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{item.memberName}</td>
+                              <td>
+                                <span style={{ fontWeight: 700, color: 'var(--accent-blue)' }}>{item.psCode}</span>{' '}
+                                <span style={{ color: 'var(--text-secondary)', fontSize: 12 }}>{item.studentName}</span>
+                              </td>
+                              <td style={{ fontFamily: 'monospace', fontSize: 12 }}>{item.phone}</td>
+                              <td style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                {String(item.leadDate || '').slice(0, 10)} → {String(item.paymentDate || '').slice(0, 10)}{' '}
+                                <span style={{ color: '#10b981', fontWeight: 700 }}>({item.daysToConvert}d)</span>
+                              </td>
+                              <td style={{ fontSize: 12 }}>
+                                <b>Gr {item.grade}</b> · {item.classType}
+                              </td>
+                              <td style={{ textAlign: 'right', fontWeight: 600 }}>
+                                Rs. {Number(item.amountPaid || 0).toLocaleString()}
+                              </td>
+                              <td style={{ textAlign: 'right', fontWeight: 800, color: '#059669' }}>
+                                Rs. {rate}
+                              </td>
+                              <td>
+                                {item.hasDuplicateCallers ? (
+                                  <span
+                                    title={`Other callers on this number: ${item.otherCallers.join(', ')}`}
+                                    style={{
+                                      fontSize: 10.5, fontWeight: 700, padding: '2px 7px', borderRadius: 6,
+                                      background: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24',
+                                      border: '1px solid rgba(245, 158, 11, 0.35)'
+                                    }}
+                                  >
+                                    1st Call (Multi: +{item.otherCallers.length})
+                                  </span>
+                                ) : (
+                                  <span
+                                    style={{
+                                      fontSize: 10.5, fontWeight: 700, padding: '2px 7px', borderRadius: 6,
+                                      background: 'rgba(16, 185, 129, 0.14)', color: '#34d399',
+                                      border: '1px solid rgba(16, 185, 129, 0.3)'
+                                    }}
+                                  >
+                                    ✓ Verified
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Settle Commissions Confirmation Modal (Dark Glassmorphism) */}
             {settlingModalOpen && (() => {
@@ -1896,10 +2127,15 @@ export default function AnalyticsDashboard() {
                 : paidMembersList
               const targetAmount = targetMembers.reduce((sum, m) => sum + m.commissionAmount, 0)
               const targetClasses = targetMembers.reduce((sum, m) => sum + m.totalPaidClasses, 0)
-              const targetLeadsCount = paidLeads.filter(l => {
-                if (!settleTargetMember) return true
-                return (l.assigned_member || 'Unassigned').trim().toLowerCase() === settleTargetMember.trim().toLowerCase()
-              }).length
+              const targetLeadsCount = commissionSource === 'auto'
+                ? filteredAutoCommissions.filter(i => {
+                    if (!settleTargetMember) return true
+                    return (i.memberName || 'Unassigned').trim().toLowerCase() === settleTargetMember.trim().toLowerCase()
+                  }).length
+                : paidLeads.filter(l => {
+                    if (!settleTargetMember) return true
+                    return (l.assigned_member || 'Unassigned').trim().toLowerCase() === settleTargetMember.trim().toLowerCase()
+                  }).length
 
               return (
                 <div style={{
