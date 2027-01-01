@@ -53,6 +53,7 @@ export default function AnalyticsDashboard() {
   const [rateG10_11, setRateG10_11] = useState<number>(75)
   const [commissionViewFilter, setCommissionViewFilter] = useState<'current_active' | 'all_paid'>('current_active')
   const [commissionSource, setCommissionSource] = useState<'auto' | 'manual'>('auto')
+  const [commissionMonthFilter, setCommissionMonthFilter] = useState<string>('ALL')
   const [autoCommissions, setAutoCommissions] = useState<any[]>([])
   const [loadingAutoCommissions, setLoadingAutoCommissions] = useState(false)
   const [showAutoAuditTrail, setShowAutoAuditTrail] = useState(true)
@@ -329,7 +330,7 @@ export default function AnalyticsDashboard() {
       const isAuto = commissionSource === 'auto'
 
       const autoItemsToMark = isAuto
-        ? autoCommissions.filter(item => {
+        ? filteredAutoCommissions.filter(item => {
             if (!item.paymentId || item.settledBatchId) return false
             if (settleTargetMember) {
               return (item.memberName || 'Unassigned').trim().toLowerCase() === settleTargetMember.trim().toLowerCase()
@@ -615,17 +616,42 @@ export default function AnalyticsDashboard() {
     return filtered.filter(l => Boolean(l.paid))
   }, [filtered])
 
+  const availableCommissionMonths = useMemo(() => {
+    const monthSet = new Set<string>()
+    autoCommissions.forEach(item => {
+      if (item.paymentYear && item.paymentMonth) {
+        monthSet.add(`${item.paymentYear}-${String(item.paymentMonth).padStart(2, '0')}`)
+      } else if (item.paymentDate) {
+        monthSet.add(String(item.paymentDate).slice(0, 7))
+      }
+    })
+    allPaidLeads.forEach(l => {
+      const ym = (l.date_added || l.created_at || '').slice(0, 7)
+      if (/^\d{4}-\d{2}$/.test(ym)) monthSet.add(ym)
+    })
+    return Array.from(monthSet).sort((a, b) => b.localeCompare(a))
+  }, [autoCommissions, allPaidLeads])
+
   // If viewing 'current_active', filter out leads whose comments already indicate settlement [SETTLED: ...]
   const paidLeads = useMemo(() => {
-    if (commissionViewFilter === 'all_paid') {
-      return allPaidLeads
+    let list = commissionViewFilter === 'all_paid'
+      ? allPaidLeads
+      : allPaidLeads.filter(l => !(l.comments && l.comments.includes('[SETTLED:')))
+    if (commissionMonthFilter !== 'ALL') {
+      list = list.filter(l => (l.date_added || l.created_at || '').slice(0, 7) === commissionMonthFilter)
     }
-    return allPaidLeads.filter(l => !(l.comments && l.comments.includes('[SETTLED:')))
-  }, [allPaidLeads, commissionViewFilter])
+    return list
+  }, [allPaidLeads, commissionViewFilter, commissionMonthFilter])
 
   const filteredAutoCommissions = useMemo(() => {
     return autoCommissions.filter(item => {
       if (commissionViewFilter === 'current_active' && item.settledBatchId) return false
+      if (commissionMonthFilter !== 'ALL') {
+        const itemYm = item.paymentYear && item.paymentMonth
+          ? `${item.paymentYear}-${String(item.paymentMonth).padStart(2, '0')}`
+          : String(item.paymentDate || '').slice(0, 7)
+        if (itemYm !== commissionMonthFilter) return false
+      }
       if (filterStart || filterEnd) {
         const d = (item.paymentDate || '').slice(0, 10)
         if (filterStart && d < filterStart) return false
@@ -633,7 +659,7 @@ export default function AnalyticsDashboard() {
       }
       return true
     })
-  }, [autoCommissions, commissionViewFilter, filterStart, filterEnd])
+  }, [autoCommissions, commissionViewFilter, commissionMonthFilter, filterStart, filterEnd])
 
   const paidMemberGradeMatrix = useMemo(() => {
     const matrix: Record<string, Record<string, number>> = {}
@@ -1716,6 +1742,32 @@ export default function AnalyticsDashboard() {
                   >
                     All-Time Paid Leads
                   </button>
+                </div>
+
+                {/* Month-Wise Filter */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Calendar size={14} style={{ color: 'var(--accent-blue)' }} />
+                  <select
+                    value={commissionMonthFilter}
+                    onChange={(e) => setCommissionMonthFilter(e.target.value)}
+                    className="input-field"
+                    style={{ height: 32, fontSize: 12, fontWeight: 700, padding: '0 10px', borderRadius: 8, width: 155 }}
+                    aria-label="Filter commissions by month"
+                  >
+                    <option value="ALL">All Months</option>
+                    {availableCommissionMonths.map((ym) => {
+                      const [y, m] = ym.split('-')
+                      const d = new Date(Number(y), Number(m) - 1, 1)
+                      const label = isNaN(d.getTime())
+                        ? ym
+                        : d.toLocaleString('en-US', { month: 'long', year: 'numeric' })
+                      return (
+                        <option key={ym} value={ym}>
+                          {label}
+                        </option>
+                      )
+                    })}
+                  </select>
                 </div>
               </div>
 

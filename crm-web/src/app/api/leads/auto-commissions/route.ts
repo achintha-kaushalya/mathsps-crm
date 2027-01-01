@@ -179,6 +179,8 @@ export async function GET(request: Request) {
         grade,
         amountPaid: Number(p.amount_paid || 0),
         paymentDate: payDateStr,
+        paymentMonth: Number(p.month || 0),
+        paymentYear: Number(p.year || 0),
         memberName,
         leadId: firstLead.id,
         leadFcode: firstLead.fcode || '—',
